@@ -8,4 +8,6 @@ public interface NotificacaoRepository extends JpaRepository<Notificacao, Long> 
 
 	List<Notificacao> findByParaIdOrderByCriadaEmDesc(Long paraId);
 
+	List<Notificacao> findByUnidadeIdOrParaId(Long unidadeId, Long paraId);
+
 }

@@ -15,6 +15,7 @@ import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,6 +26,14 @@ public class ReservaService {
     private final SalaRepository salas;
     private final TurmaRepository turmas;
     private final IdAllocatorService ids;
+
+    /**
+     * Escopo de unidade do usuario autenticado. Injetado pelo Spring; fica
+     * {@code null} nos testes unitarios que constroem o service a mao, que
+     * preservam o comportamento legado sem escopo.
+     */
+    @Autowired
+    private EscopoUnidade escopo;
 
     public ReservaService(ReservaRepository reservas, SalaRepository salas, TurmaRepository turmas) {
         this(reservas, salas, turmas, null);
@@ -41,12 +50,17 @@ public class ReservaService {
 
     @Transactional(readOnly = true)
     public List<Reserva> listar(Long unidadeId) {
-        return unidadeId == null ? reservas.findAll() : reservas.findByUnidadeId(unidadeId);
+        // ADMIN/legado honra o parametro (null = global); demais perfis: null
+        // vira a propria unidade e unidade estrangeira vira 403.
+        Long escopoId = escopo == null ? unidadeId : escopo.unidadeListagem(unidadeId);
+        return escopoId == null ? reservas.findAll() : reservas.findByUnidadeId(escopoId);
     }
 
     @Transactional(readOnly = true)
     public Reserva buscar(Long id) {
-        return reservas.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Reserva", id));
+        Reserva reserva = reservas.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Reserva", id));
+        if (escopo != null) escopo.exigirUnidade(reserva.getUnidadeId());
+        return reserva;
     }
 
     /**
@@ -55,6 +69,7 @@ public class ReservaService {
      * consulta de conflito antes de salvar a reserva.
      */
     public synchronized Reserva criar(ReservaRequest request) {
+        if (escopo != null) escopo.exigirUnidade(request.unidadeId());
         Reserva reserva = montar(request);
         validarSalaParaNovaOcupacao(reserva, null);
         validarDisponibilidade(reserva, null);
@@ -94,6 +109,8 @@ public class ReservaService {
 
     public synchronized Reserva atualizar(Long id, ReservaRequest request) {
         Reserva atual = buscar(id);
+        // O payload nao pode transferir a reserva para outra unidade.
+        if (escopo != null) escopo.exigirUnidade(request.unidadeId());
         Reserva nova = montar(request);
         validarSalaParaNovaOcupacao(nova, id);
         validarDisponibilidade(nova, id);

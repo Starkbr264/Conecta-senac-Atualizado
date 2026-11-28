@@ -28,6 +28,7 @@ class EntidadesTest {
     private static final List<Entidade> ESPERADAS = List.of(
             new Entidade("Chave", "andar", "codigo", "id", "instrutorId", "pegaEm", "salaId", "status", "unidadeId"),
             new Entidade("Notificacao", "criadaEm", "id", "lida", "msg", "paraId", "paraPerfil", "tipo", "titulo", "unidadeId"),
+            new Entidade("NotificacaoLeitura", "lidaEm", "notificacao", "notificacaoId", "usuario", "usuarioId"),
             new Entidade("Reserva", "avulsa", "dataFim", "dataInicio", "diasSemana", "horaFim", "horaInicio", "id", "instrutorId", "salaId", "status", "turmaId", "turno", "unidadeId"),
             new Entidade("Sala", "andar", "ativa", "bloco", "capacidade", "id", "manualCriadaEm", "manualPor", "motivoManual", "nome", "statusManual", "tipo", "turnos", "turnosDisponiveis", "unidadeId"),
             new Entidade("Sessao", "id", "usuarioJson"),
@@ -50,7 +51,7 @@ class EntidadesTest {
     @Test
     @DisplayName("Entidades declaram exatamente os campos esperados")
     void entidadesTemCamposEsperados() {
-        assertEquals(9, ESPERADAS.size(), "lista de entidades incompleta no teste");
+        assertEquals(10, ESPERADAS.size(), "lista de entidades incompleta no teste");
 
         for (Entidade esperada : ESPERADAS) {
             Class<?> tipo = classeDe(esperada.classe());

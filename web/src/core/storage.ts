@@ -98,6 +98,7 @@ export interface SyncPayload {
   criados?: Partial<Record<Colecao, unknown[]>>;
   alteracoes?: Partial<Record<Colecao, unknown[]>>;
   remocoes?: Partial<Record<Colecao, number[]>>;
+  leituras?: { notificacaoId: number }[];
 }
 
 export interface SyncPendente {
@@ -170,6 +171,68 @@ export const CACHE: CacheDados = {
   loadingPromise: null,
   _remocoes: {},
 };
+
+const LEITURAS_PENDENTES_PREFIX = '@sn_leituras_pendentes_v1:u';
+
+interface LeiturasBatch {
+  operacaoId: string;
+  ids: number[];
+}
+
+function chaveLeiturasPendentes(userId: number): string {
+  return `${LEITURAS_PENDENTES_PREFIX}${userId}`;
+}
+
+function carregarLeiturasPendentes(): LeiturasBatch[] {
+  const identidade = identidadeAtual();
+  if (!identidade?.id) return [];
+  try {
+    const raw = localStorage.getItem(chaveLeiturasPendentes(identidade.id));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    // Formato legado: {operacaoId, ids}
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed.ids)) {
+      const ids = parsed.ids.map(Number).filter((n: number) => Number.isFinite(n));
+      if (!ids.length) return [];
+      return [{ operacaoId: typeof parsed.operacaoId === 'string' && parsed.operacaoId ? parsed.operacaoId : novoOperacaoId(), ids }];
+    }
+    // Formato novo: array de batches
+    if (Array.isArray(parsed)) {
+      const batches: LeiturasBatch[] = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const b = item as { operacaoId?: unknown; ids?: unknown };
+        const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter((n: number) => Number.isFinite(n)) : [];
+        if (!ids.length) continue;
+        batches.push({ operacaoId: typeof b.operacaoId === 'string' && b.operacaoId ? b.operacaoId : novoOperacaoId(), ids });
+      }
+      return batches;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+function salvarLeiturasPendentes(batches: LeiturasBatch[]): void {
+  const identidade = identidadeAtual();
+  if (!identidade?.id) return;
+  try {
+    localStorage.setItem(chaveLeiturasPendentes(identidade.id), JSON.stringify(batches));
+  } catch {
+    /* ignore */
+  }
+}
+
+function limparLeiturasPendentes(): void {
+  const identidade = identidadeAtual();
+  if (!identidade?.id) return;
+  try {
+    localStorage.removeItem(chaveLeiturasPendentes(identidade.id));
+  } catch {
+    /* ignore */
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Persistencia local
@@ -265,6 +328,8 @@ export function invalidarCacheEmMemoria(): void {
   CACHE.loadingPromise = null;
   CACHE._remocoes = {};
   filaSync = [];
+  // NAO limpar leituras pendentes: a fila e particionada por usuario e deve
+  // sobreviver a troca de identidade (preservada para o usuario original).
   contextoCache = null;
   cacheReadVersion.invalidate();
 }
@@ -451,8 +516,15 @@ function salvarFilaSync(): void {
   sv(K.syncPendentes, persistiveis);
 }
 
-function novoOperacaoId(): string {
+let _operacaoIdOverride: (() => string) | null = null;
+
+export function novoOperacaoId(): string {
+  if (_operacaoIdOverride) return _operacaoIdOverride();
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function setOperacaoIdGenerator(gen: (() => string) | null): void {
+  _operacaoIdOverride = gen;
 }
 
 function payloadDaColecao(key: Colecao, tipo: 'criados' | 'alteracoes', item: unknown): SyncPayload {
@@ -670,7 +742,27 @@ async function sincronizarServidorInterno(): Promise<boolean> {
       }
     }
 
-    const remoto = await buscarDados();
+    // Leituras pendentes (marcar como lida) - fila particionada por usuario.
+  const batchesLeituras = carregarLeiturasPendentes();
+  if (batchesLeituras.length) {
+    const enviados: string[] = [];
+    for (const batch of batchesLeituras) {
+      try {
+        const res = await sincronizar({ leituras: batch.ids.map((id) => ({ notificacaoId: id })), operacaoId: batch.operacaoId, userId: identidadeAtual()?.id });
+        const ok = !!(res && typeof res === 'object' && (res as { ok?: boolean }).ok === true);
+        if (ok) enviados.push(batch.operacaoId);
+        else break;
+      } catch {
+        break;
+      }
+    }
+    if (enviados.length) {
+      const restantes = carregarLeiturasPendentes().filter((b) => !enviados.includes(b.operacaoId));
+      salvarLeiturasPendentes(restantes);
+    }
+  }
+
+  const remoto = await buscarDados();
     if (!cacheReadVersion.isCurrent(readVersion)
       || identidadeAtual()?.id !== identidadeDaLeitura?.id
       || identidadeAtual()?.unidadeId !== identidadeDaLeitura?.unidadeId
@@ -1405,15 +1497,32 @@ export async function addNotifAsync(d: Parameters<typeof addNotif>[0]): Promise<
 }
 
 export function countNaoLidas(perfil: Perfil | string, unidadeId?: number | string | null): number {
-  return getNotifsPara(perfil, unidadeId).filter((n) => !n.lida).length;
+  return getNotifsPara(perfil, unidadeId).filter((n) => !!n.podeMarcarComoLida && !n.lida).length;
 }
 
 export function marcarTodasLidas(perfil: Perfil | string, unidadeId?: number | string | null): void {
-  const alteradas = getNotifsPara(perfil, unidadeId);
+  const alteradas = getNotifsPara(perfil, unidadeId).filter((n) => !!n.podeMarcarComoLida && !n.lida);
   alteradas.forEach((n) => {
     n.lida = true;
   });
-  if (alteradas.length) persist('notificacoes', { alteracoes: { notificacoes: alteradas } }, alteradas[0]);
+  if (!alteradas.length) return;
+  const batches = carregarLeiturasPendentes();
+  const ids = alteradas.map((n) => n.id);
+  const operacaoId = novoOperacaoId();
+  batches.push({ operacaoId, ids });
+  salvarLeiturasPendentes(batches);
+  void (async () => {
+    try {
+      const res = await sincronizar({ leituras: ids.map((id) => ({ notificacaoId: id })), operacaoId, userId: identidadeAtual()?.id });
+      const ok = !!(res && typeof res === 'object' && (res as { ok?: boolean }).ok === true);
+      if (ok) {
+        const restantes = carregarLeiturasPendentes().filter((b) => b.operacaoId !== operacaoId);
+        salvarLeiturasPendentes(restantes);
+      }
+    } catch {
+      /* preserva a fila para a proxima tentativa */
+    }
+  })();
 }
 
 // ---------------------------------------------------------------------------

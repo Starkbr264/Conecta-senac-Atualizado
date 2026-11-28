@@ -36,18 +36,16 @@ class DadosServiceScopeTest {
         Usuario usuario = new Usuario();
         usuario.setId(7L);
         usuario.setUnidadeId(2L);
-        when(usuarios.findAll()).thenReturn(List.of());
+        when(usuarios.findByUnidadeId(2L)).thenReturn(List.of());
         when(unidades.findAll()).thenReturn(List.of());
         Sala local = new Sala();
         local.setUnidadeId(2L);
-        Sala foreign = new Sala();
-        foreign.setUnidadeId(1L);
-        when(salas.findAll()).thenReturn(List.of(local, foreign));
-        when(turmas.findAll()).thenReturn(List.of());
-        when(reservas.findAll()).thenReturn(List.of());
-        when(chaves.findAll()).thenReturn(List.of());
-        when(notificacoes.findAll()).thenReturn(List.of());
-        when(solicitacoes.findAll()).thenReturn(List.of());
+        when(salas.findByUnidadeId(2L)).thenReturn(List.of(local));
+        when(turmas.findByUnidadeId(2L)).thenReturn(List.of());
+        when(reservas.findByUnidadeId(2L)).thenReturn(List.of());
+        when(chaves.findByUnidadeId(2L)).thenReturn(List.of());
+        when(notificacoes.findByUnidadeIdOrParaId(2L, 7L)).thenReturn(List.of());
+        when(solicitacoes.findByUnidadeId(2L)).thenReturn(List.of());
 
         DadosService service = new DadosService(usuarios, unidades, salas, turmas,
                 reservas, chaves, notificacoes, solicitacoes);

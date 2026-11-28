@@ -10,6 +10,7 @@ import conecta.demo.repository.TurmaRepository;
 import conecta.demo.repository.UnidadeRepository;
 import conecta.demo.repository.UsuarioRepository;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,6 +22,14 @@ public class TurmaService {
     private final UsuarioRepository usuarios;
     private final ReservaRepository reservas;
     private final IdAllocatorService ids;
+
+    /**
+     * Escopo de unidade do usuario autenticado. Injetado pelo Spring; fica
+     * {@code null} nos testes unitarios que constroem o service a mao, que
+     * preservam o comportamento legado sem escopo.
+     */
+    @Autowired
+    private EscopoUnidade escopo;
 
     @org.springframework.beans.factory.annotation.Autowired
     public TurmaService(TurmaRepository turmas, UnidadeRepository unidades, UsuarioRepository usuarios,
@@ -39,15 +48,21 @@ public class TurmaService {
 
     @Transactional(readOnly = true)
     public List<Turma> listar(Long unidadeId) {
-        return unidadeId == null ? turmas.findAll() : turmas.findByUnidadeId(unidadeId);
+        // ADMIN/legado honra o parametro (null = global); demais perfis: null
+        // vira a propria unidade e unidade estrangeira vira 403.
+        Long escopoId = escopo == null ? unidadeId : escopo.unidadeListagem(unidadeId);
+        return escopoId == null ? turmas.findAll() : turmas.findByUnidadeId(escopoId);
     }
 
     @Transactional(readOnly = true)
     public Turma buscar(Long id) {
-        return turmas.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Turma", id));
+        Turma turma = turmas.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Turma", id));
+        if (escopo != null) escopo.exigirUnidade(turma.getUnidadeId());
+        return turma;
     }
 
     public Turma criar(Turma turma) {
+        if (escopo != null) escopo.exigirUnidade(turma.getUnidadeId());
         validar(turma, null);
         turma.setId(proximoId());
         return turmas.save(turma);
@@ -65,6 +80,8 @@ public class TurmaService {
 
     public Turma atualizar(Long id, Turma entrada) {
         Turma atual = buscar(id);
+        // O payload nao pode transferir a turma para outra unidade.
+        if (escopo != null) escopo.exigirUnidade(entrada.getUnidadeId());
         validar(entrada, id);
         atual.setNome(entrada.getNome());
         atual.setCodigo(entrada.getCodigo());

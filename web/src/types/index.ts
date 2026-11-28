@@ -259,6 +259,7 @@ export interface Notificacao {
   paraId?: number | null;
   unidadeId?: number | null;
   lida?: boolean;
+  podeMarcarComoLida?: boolean;
   /** `Instant` no Java; o Java sempre preenche (`= Instant.now()`). */
   criadaEm?: string;
 }
