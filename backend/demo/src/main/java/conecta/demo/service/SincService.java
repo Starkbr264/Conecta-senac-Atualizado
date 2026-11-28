@@ -17,11 +17,12 @@ import conecta.demo.exception.DadosInvalidosException;
 import conecta.demo.exception.RegraDeNegocioException;
 import conecta.demo.validation.EmailInstitucional;
 import conecta.demo.repository.ChaveRepository;
+import conecta.demo.repository.NotificacaoLeituraRepository;
 import conecta.demo.repository.NotificacaoRepository;
+import conecta.demo.repository.SincOperacaoRepository;
 import conecta.demo.repository.ReservaRepository;
 import conecta.demo.repository.SalaRepository;
 import conecta.demo.repository.SolicitacaoRepository;
-import conecta.demo.repository.SincOperacaoRepository;
 import conecta.demo.repository.TurmaRepository;
 import conecta.demo.repository.UnidadeRepository;
 import conecta.demo.repository.UsuarioRepository;
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -75,6 +77,12 @@ public class SincService {
     private final Validator validator;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
+    @Autowired
+    private NotificacaoLeituraRepository leiturasNotificacao;
+
+    @Autowired
+    private NotificacaoAccessPolicy policyNotificacao;
+
     public SincService(UsuarioRepository usuarios, UnidadeRepository unidades, SalaRepository salas,
                        TurmaRepository turmas, ReservaRepository reservas, ChaveRepository chaves,
                        NotificacaoRepository notificacoes, SolicitacaoRepository solicitacoes,
@@ -85,6 +93,11 @@ public class SincService {
         this(usuarios, unidades, salas, turmas, reservas, chaves, notificacoes, solicitacoes, sessoes,
                 seedService, dados, usuarioService, unidadeService, salaService, turmaService,
                 reservaService, chaveService, null, validator, ids, null);
+        // LEGADO (apenas testes): operacoes == null desativa a idempotencia por
+        // operacaoId. NAO usar em producao — o construtor @Autowired abaixo e o
+        // caminho de runtime e sempre recebe SincOperacaoRepository.
+        org.slf4j.LoggerFactory.getLogger(SincService.class)
+                .warn("SincService instanciado sem SincOperacaoRepository: idempotencia por operacaoId desativada (apenas testes).");
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -161,6 +174,21 @@ public class SincService {
         Map<String, Object> criados = extrair(corpo, "criados");
         Map<String, Object> remocoes = extrair(corpo, "remocoes");
         Map<String, Map<String, Long>> idsNovos = new LinkedHashMap<>();
+
+        // Leituras individuais: SOMENTE no nivel principal (contrato canonico).
+        // Formatos aninhados (criados/alteracoes/remocoes.leituras) sao rejeitados
+        // explicitamente, sem processamento por caminho alternativo.
+        if (criados.containsKey("leituras") || alteracoes.containsKey("leituras")
+                || remocoes.containsKey("leituras")) {
+            throw new DadosInvalidosException("leituras",
+                    "leituras deve ser enviada apenas no nivel principal do payload");
+        }
+        Object leiturasTop = corpo == null ? null : corpo.get("leituras");
+        if (leiturasTop instanceof List<?> lista) {
+            Map<String, Object> pseudo = new LinkedHashMap<>();
+            pseudo.put("leituras", lista);
+            processarLeiturasSync(pseudo, new LinkedHashMap<>(), new LinkedHashMap<>());
+        }
 
         aplicarCriados(criados, idsNovos);
         aplicarAlteracoes(alteracoes);
@@ -260,7 +288,7 @@ public class SincService {
         if (valor instanceof Map<?, ?>) {
             @SuppressWarnings("unchecked")
             Map<String, Object> mapa = (Map<String, Object>) valor;
-            return mapa;
+            return new LinkedHashMap<>(mapa);
         }
         return new LinkedHashMap<>();
     }
@@ -635,11 +663,12 @@ public class SincService {
                 n.setParaPerfil(str(item.get("paraPerfil")));
                 n.setParaId(longOuNull(item.get("paraId"), colecao + ".paraId"));
                 n.setUnidadeId(longOuNull(item.get("unidadeId"), colecao + ".unidadeId"));
-                n.setLida(item.get("lida") != null && Boolean.parseBoolean(item.get("lida").toString()));
                 Instant criadaEm = instantOuNull(item.get("criadaEm"), colecao + ".criadaEm");
                 if (criadaEm != null) n.setCriadaEm(criadaEm);
                 validarEntidade(n);
                 validarNotificacao(n);
+                Notificacao antes = persistido instanceof Notificacao existente ? existente : null;
+                validarAutorizacaoNotificacao(colecao, antes, n);
                 return notificacoes.save(n).getId();
             case "solicitacoes":
                 // Snapshot dos dados temporais ANTES de aplicar o payload: a
@@ -734,7 +763,16 @@ public class SincService {
             case "turmas": turmas.deleteById(id); break;
             case "reservas": reservas.deleteById(id); break;
             case "chaves": chaves.deleteById(id); break;
-            case "notificacoes": notificacoes.deleteById(id); break;
+            case "notificacoes":
+                if (policyNotificacao != null) {
+                    Usuario u = usuarioAtualObj();
+                    if (u != null) {
+                        Notificacao existente = notificacoes.findById(id).orElse(null);
+                        if (existente != null && !policyNotificacao.podeRemover(u, existente))
+                            throw new AcessoNegadoException("Acesso negado a remocao de notificacao");
+                    }
+                }
+                notificacoes.deleteById(id); break;
             case "solicitacoes": solicitacoes.deleteById(id); break;
             default: break;
         }
@@ -922,6 +960,73 @@ public class SincService {
         return status;
     }
 
+    private void processarLeiturasSync(Map<String, Object> criados, Map<String, Object> alteracoes,
+                                      Map<String, Object> remocoes) {
+        // Marcar como lida: criados.leituras / alteracoes.leituras = [{ notificacaoId }]
+        for (Map<String, Object> mapa : List.of(criados, alteracoes)) {
+            Object bruto = mapa.remove("leituras");
+            if (!(bruto instanceof List<?> lista)) continue;
+            for (Object item : lista) {
+                Long nid = null;
+                if (item instanceof Map<?, ?> m) {
+                    nid = longOuNull(m.get("notificacaoId"), "leituras.notificacaoId");
+                } else {
+                    nid = longOuNull(item, "leituras.notificacaoId");
+                }
+                if (nid == null) continue;
+                Notificacao n = notificacoes.findById(nid).orElse(null);
+                if (n == null) continue;
+                Usuario u = usuarioAtualObj();
+                if (u == null) continue;
+                if (policyNotificacao != null && !policyNotificacao.podeMarcarComoLida(u, n)) continue;
+                if (leiturasNotificacao != null) {
+                    leiturasNotificacao.inserirSeAusente(nid, u.getId());
+                }
+            }
+        }
+        // Desmarcar: remocoes.leituras = [ notificacaoId, ... ]
+        Object brutoRem = remocoes.remove("leituras");
+        if (brutoRem instanceof List<?> lista) {
+            Usuario u = usuarioAtualObj();
+            if (u != null && leiturasNotificacao != null) {
+                for (Object item : lista) {
+                    Long nid = null;
+                    if (item instanceof Map<?, ?> m) {
+                        nid = longOuNull(m.get("notificacaoId"), "leituras.notificacaoId");
+                    } else {
+                        nid = longOuNull(item, "leituras.notificacaoId");
+                    }
+                    if (nid == null) continue;
+                    Notificacao n = notificacoes.findById(nid).orElse(null);
+                    if (n == null) continue;
+                    if (policyNotificacao != null && !policyNotificacao.podeMarcarComoLida(u, n)) continue;
+                    if (leiturasNotificacao.existsById(new conecta.demo.model.NotificacaoLeituraId(nid, u.getId()))) {
+                        leiturasNotificacao.deleteById(new conecta.demo.model.NotificacaoLeituraId(nid, u.getId()));
+                    }
+                }
+            }
+        }
+    }
+
+    private Usuario usuarioAtualObj() {
+        var auth = org.springframework.security.core.context.SecurityContextHolder
+                .getContext().getAuthentication();
+        if (auth == null || auth.getName() == null || "anonymousUser".equals(auth.getName())) return null;
+        return usuarios.findByEmailIgnoreCase(auth.getName()).orElse(null);
+    }
+
+    private void validarAutorizacaoNotificacao(String colecao, Notificacao antes, Notificacao depois) {
+        if (!"notificacoes".equals(colecao) || policyNotificacao == null) return;
+        Usuario u = usuarioAtualObj();
+        if (u == null) return;
+        if (antes == null) {
+            if (!policyNotificacao.podeCriar(u, depois))
+                throw new AcessoNegadoException("Acesso negado a criacao de notificacao");
+        } else {
+            if (!policyNotificacao.podeAlterar(u, antes, depois))
+                throw new AcessoNegadoException("Acesso negado a alteracao de notificacao");
+        }
+    }
     private void validarNotificacao(Notificacao notificacao) {
         if (notificacao.getUnidadeId() != null && !unidades.existsById(notificacao.getUnidadeId()))
             throw new RegraDeNegocioException("Unidade da notificacao nao existe");

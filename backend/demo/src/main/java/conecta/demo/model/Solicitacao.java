@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import org.hibernate.annotations.Fetch;
+import org.hibernate.annotations.FetchMode;
 
 @Entity
 @Table(name = "solicitacoes")
@@ -23,6 +25,7 @@ public class Solicitacao {
     private Long turmaId;
 
     @ElementCollection(fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
     @CollectionTable(name = "solicitacao_turnos", joinColumns = @JoinColumn(name = "solicitacao_id"))
     @Column(name = "turno")
     private Set<String> turnos = new LinkedHashSet<>();
@@ -35,16 +38,19 @@ public class Solicitacao {
     private LocalDate dataFim;
 
     @ElementCollection(fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
     @CollectionTable(name = "solicitacao_dias_semana", joinColumns = @JoinColumn(name = "solicitacao_id"))
     @Column(name = "dia_semana")
     private Set<String> diasSemana = new LinkedHashSet<>();
 
     @ElementCollection(fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
     @CollectionTable(name = "solicitacao_datas_especificas", joinColumns = @JoinColumn(name = "solicitacao_id"))
     @Column(name = "data_especifica")
     private List<String> datasEspecificas = new ArrayList<>();
 
     @ElementCollection(fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
     @CollectionTable(name = "solicitacao_datas_expiradas", joinColumns = @JoinColumn(name = "solicitacao_id"))
     @OrderColumn(name = "ordem")
     private List<SolicitacaoDataExpirada> datasExpiradas = new ArrayList<>();

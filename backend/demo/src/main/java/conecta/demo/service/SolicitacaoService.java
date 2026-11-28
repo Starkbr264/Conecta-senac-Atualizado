@@ -15,6 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,6 +32,14 @@ public class SolicitacaoService {
     private final UnidadeRepository unidades;
     private final SolicitacaoTemporalService temporal;
     private final SolicitacaoExpiracaoService expiracao;
+
+    /**
+     * Escopo de unidade do usuario autenticado. Injetado pelo Spring; fica
+     * {@code null} nos testes unitarios que constroem o service a mao, que
+     * preservam o comportamento legado sem escopo.
+     */
+    @Autowired
+    private EscopoUnidade escopo;
 
     public SolicitacaoService(SolicitacaoRepository solicitacoes, SalaRepository salas, UsuarioRepository usuarios, ReservaService reservas, NotificacaoRepository notificacoes) {
         this(solicitacoes, salas, usuarios, reservas, notificacoes, null, null, null,
@@ -131,13 +140,25 @@ public class SolicitacaoService {
 
     public List<Solicitacao> listar(Long unidadeId, Long instrutorId) {
         if (expiracao != null) expiracao.expirarVencidas();
-        if (instrutorId != null) return solicitacoes.findByInstrutorId(instrutorId);
-        return unidadeId == null ? solicitacoes.findAll() : solicitacoes.findByUnidadeId(unidadeId);
+        // ADMIN/legado honra o parametro (null = global); demais perfis: null
+        // vira a propria unidade e unidade estrangeira vira 403.
+        Long escopoId = escopo == null ? unidadeId : escopo.unidadeListagem(unidadeId);
+        if (instrutorId != null) {
+            List<Solicitacao> porInstrutor = solicitacoes.findByInstrutorId(instrutorId);
+            // Fora de contexto autenticado o comportamento legado e mantido;
+            // com escopo ativo o resultado e restrito a unidade do usuario.
+            return escopo == null
+                    ? porInstrutor
+                    : escopo.restringirUnidade(porInstrutor, Solicitacao::getUnidadeId);
+        }
+        return escopoId == null ? solicitacoes.findAll() : solicitacoes.findByUnidadeId(escopoId);
     }
 
     public Solicitacao buscar(Long id) {
         if (expiracao != null) expiracao.expirarVencidas();
-        return solicitacoes.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Solicitacao", id));
+        Solicitacao s = solicitacoes.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Solicitacao", id));
+        if (escopo != null) escopo.exigirUnidade(s.getUnidadeId());
+        return s;
     }
 
     public Map<String, Object> configuracaoTemporal() {
@@ -150,6 +171,7 @@ public class SolicitacaoService {
     }
 
     public Solicitacao criar(SolicitacaoRequest r) {
+        if (escopo != null) escopo.exigirUnidade(r.unidadeId());
         Sala sala = salas.findById(r.salaId()).orElseThrow(() -> new RecursoNaoEncontradoException("Sala", r.salaId()));
         Usuario instrutor = usuarios.findById(r.instrutorId()).orElseThrow(() -> new RecursoNaoEncontradoException("Instrutor", r.instrutorId()));
         if (!instrutor.getUnidadeId().equals(r.unidadeId()) || !sala.getUnidadeId().equals(r.unidadeId()))

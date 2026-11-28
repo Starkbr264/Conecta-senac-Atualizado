@@ -5,6 +5,8 @@ import jakarta.validation.constraints.NotBlank;
 import java.time.LocalDate;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import org.hibernate.annotations.Fetch;
+import org.hibernate.annotations.FetchMode;
 
 @Entity
 @Table(name = "reservas")
@@ -26,6 +28,7 @@ public class Reserva {
     private String turno;
 
     @ElementCollection(fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
     @CollectionTable(name = "reserva_dias_semana", joinColumns = @JoinColumn(name = "reserva_id"))
     @Column(name = "dia_semana")
     private Set<String> diasSemana = new LinkedHashSet<>();

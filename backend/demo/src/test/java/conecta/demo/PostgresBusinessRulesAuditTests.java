@@ -693,6 +693,19 @@ class PostgresBusinessRulesAuditTests {
     }
 
     @Test
+    void notificacaoCriadaComLidaTrueNaoCriaLeituraIndividual() throws Exception {
+        ResultActions ra = admin(lote("criados", "notificacoes", List.of(obj(
+                "id", 97072L, "tipo", "info", "titulo", "Notificacao Lida Legado",
+                "msg", "Criada com lida=true", "paraPerfil", "instrutor",
+                "paraId", 13L, "unidadeId", 1001L, "lida", true))));
+        ra.andExpect(status().isOk());
+
+        Long oficial = idOficial(ra, "notificacoes", 97072L);
+        assertThat(oficial).isNotNull();
+        assertThat(contar("SELECT count(*) FROM notificacoes WHERE id = ?", oficial)).isEqualTo(1);
+        assertThat(contar("SELECT count(*) FROM notificacao_leituras WHERE notificacao_id = ?", oficial)).isZero();
+    }
+    @Test
     void notificacaoDestinatarioDeOutraUnidade() throws Exception {
         // destinatario 15 pertence a unidade 1002; notificacao declara 1001.
         admin(lote("criados", "notificacoes", List.of(obj(

@@ -6,6 +6,8 @@ import jakarta.validation.constraints.Positive;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import org.hibernate.annotations.Fetch;
+import org.hibernate.annotations.FetchMode;
 
 @Entity
 @Table(name = "salas")
@@ -33,11 +35,13 @@ public class Sala {
     private boolean ativa = true;
 
     @ElementCollection(fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
     @CollectionTable(name = "sala_turnos", joinColumns = @JoinColumn(name = "sala_id"))
     @Column(name = "turno")
     private List<String> turnosDisponiveis = new ArrayList<>();
 
     @ElementCollection(fetch = FetchType.EAGER)
+    @Fetch(FetchMode.SUBSELECT)
     @CollectionTable(name = "sala_turnos_legado", joinColumns = @JoinColumn(name = "sala_id"))
     @Column(name = "turno")
     private List<String> turnos = new ArrayList<>();

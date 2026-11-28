@@ -25,6 +25,14 @@ public class SalaService {
     private final IdAllocatorService ids;
     private final UsuarioAtual usuarioAtual;
 
+    /**
+     * Escopo de unidade do usuario autenticado. Injetado pelo Spring; fica
+     * {@code null} nos testes unitarios que constroem o service a mao, que
+     * preservam o comportamento legado sem escopo.
+     */
+    @Autowired
+    private EscopoUnidade escopo;
+
     public SalaService(SalaRepository salas, UnidadeRepository unidades, UsuarioRepository usuarios) {
         this(salas, unidades, usuarios, null, null);
     }
@@ -52,15 +60,21 @@ public class SalaService {
 
     @Transactional(readOnly = true)
     public List<Sala> listar(Long unidadeId) {
-        return unidadeId == null ? salas.findAll() : salas.findByUnidadeId(unidadeId);
+        // ADMIN/legado honra o parametro (null = global); demais perfis: null
+        // vira a propria unidade e unidade estrangeira vira 403.
+        Long escopoId = escopo == null ? unidadeId : escopo.unidadeListagem(unidadeId);
+        return escopoId == null ? salas.findAll() : salas.findByUnidadeId(escopoId);
     }
 
     @Transactional(readOnly = true)
     public Sala buscar(Long id) {
-        return salas.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Sala", id));
+        Sala sala = salas.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Sala", id));
+        if (escopo != null) escopo.exigirUnidade(sala.getUnidadeId());
+        return sala;
     }
 
     public Sala criar(Sala sala) {
+        if (escopo != null) escopo.exigirUnidade(sala.getUnidadeId());
         validar(sala);
         sala.setId(proximoId());
         return salas.save(sala);
@@ -84,6 +98,8 @@ public class SalaService {
         // dono da sala deve receber 403 independente de a unidade de destino
         // existir — e nao 409, que revelaria informacao de outra unidade.
         exigirMesmaUnidade(atual, usuarioId);
+        // O payload nao pode transferir a sala para outra unidade.
+        if (escopo != null) escopo.exigirUnidade(entrada.getUnidadeId());
         validar(entrada);
 
         atual.setNome(entrada.getNome());

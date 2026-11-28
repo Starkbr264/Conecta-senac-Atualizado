@@ -34,6 +34,8 @@ class FlywayMigrationIsolatedTest {
         jdbc.execute("ALTER TABLE sinc_operacoes DROP COLUMN usuario_id");
         jdbc.update("INSERT INTO sinc_operacoes (id, resposta_json, criada_em) "
                 + "VALUES (?, ?, CURRENT_TIMESTAMP)", "legacy-op", "{}");
+        // Simula um banco anterior a V2: a tabela de leituras ainda nao existe.
+        jdbc.execute("DROP TABLE notificacao_leituras");
     }
 
     @AfterAll
@@ -63,6 +65,32 @@ class FlywayMigrationIsolatedTest {
                 "SELECT count(*) FROM flyway_schema_history "
                         + "WHERE version = '1' AND success",
                 Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history "
+                        + "WHERE version = '2' AND success",
+                Integer.class)).isEqualTo(1);
+        // V2 cria a tabela vazia: nenhum backfill da coluna legada.
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM notificacao_leituras", Integer.class))
+                .isZero();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM information_schema.columns "
+                        + "WHERE table_name = 'notificacoes' AND column_name = 'lida'",
+                Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM information_schema.table_constraints "
+                        + "WHERE table_name = 'notificacao_leituras' "
+                        + "AND constraint_type = 'PRIMARY KEY'",
+                Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM pg_indexes WHERE tablename = 'notificacao_leituras' "
+                        + "AND indexname = 'ix_notificacao_leituras_usuario_id'",
+                Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM information_schema.table_constraints "
+                        + "WHERE table_name = 'notificacao_leituras' "
+                        + "AND constraint_type = 'FOREIGN KEY'",
+                Integer.class)).isEqualTo(2);
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM pg_indexes WHERE tablename = 'sinc_operacoes' "
                         + "AND indexname = 'ux_sinc_operacoes_id_global'", Integer.class))

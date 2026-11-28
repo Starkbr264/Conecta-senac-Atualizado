@@ -9,6 +9,7 @@ import conecta.demo.repository.SalaRepository;
 import conecta.demo.repository.UsuarioRepository;
 import java.time.Instant;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,6 +20,14 @@ public class ChaveService {
     private final SalaRepository salas;
     private final UsuarioRepository usuarios;
     private final IdAllocatorService ids;
+
+    /**
+     * Escopo de unidade do usuario autenticado. Injetado pelo Spring; fica
+     * {@code null} nos testes unitarios que constroem o service a mao, que
+     * preservam o comportamento legado sem escopo.
+     */
+    @Autowired
+    private EscopoUnidade escopo;
 
     public ChaveService(ChaveRepository chaves, SalaRepository salas, UsuarioRepository usuarios) {
         this(chaves, salas, usuarios, null);
@@ -35,15 +44,21 @@ public class ChaveService {
 
     @Transactional(readOnly = true)
     public List<Chave> listar(Long unidadeId) {
-        return unidadeId == null ? chaves.findAll() : chaves.findByUnidadeId(unidadeId);
+        // ADMIN/legado honra o parametro (null = global); demais perfis: null
+        // vira a propria unidade e unidade estrangeira vira 403.
+        Long escopoId = escopo == null ? unidadeId : escopo.unidadeListagem(unidadeId);
+        return escopoId == null ? chaves.findAll() : chaves.findByUnidadeId(escopoId);
     }
 
     @Transactional(readOnly = true)
     public Chave buscar(Long id) {
-        return chaves.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Chave", id));
+        Chave chave = chaves.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Chave", id));
+        if (escopo != null) escopo.exigirUnidade(chave.getUnidadeId());
+        return chave;
     }
 
     public Chave criar(Chave chave) {
+        if (escopo != null) escopo.exigirUnidade(chave.getUnidadeId());
         validar(chave, null);
         chave.setId(proximoId());
         return chaves.save(chave);
@@ -61,6 +76,8 @@ public class ChaveService {
 
     public Chave atualizar(Long id, Chave entrada) {
         Chave atual = buscar(id);
+        // O payload nao pode transferir a chave para outra unidade.
+        if (escopo != null) escopo.exigirUnidade(entrada.getUnidadeId());
         validar(entrada, id);
         atual.setCodigo(entrada.getCodigo());
         atual.setSalaId(entrada.getSalaId());

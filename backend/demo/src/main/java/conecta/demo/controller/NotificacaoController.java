@@ -1,6 +1,6 @@
 package conecta.demo.controller;
 
-import conecta.demo.model.Notificacao;
+import conecta.demo.dto.NotificacaoResponse;
 import conecta.demo.service.NotificacaoService;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,12 +30,12 @@ public class NotificacaoController {
 
     /** Sem {@code paraId} devolve todas — comportamento original, mantido. */
     @GetMapping
-    public List<Notificacao> listar(@RequestParam(required = false) Long paraId) {
+    public List<NotificacaoResponse> listar(@RequestParam(required = false) Long paraId) {
         return notificacoes.listar(paraId);
     }
 
     @PostMapping("/{id}/lida")
-    public Notificacao marcarLida(@PathVariable Long id) {
+    public NotificacaoResponse marcarLida(@PathVariable Long id) {
         return notificacoes.marcarLida(id);
     }
 }
