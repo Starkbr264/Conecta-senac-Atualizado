@@ -103,6 +103,18 @@
 .sala-card-v2.manutencao { border-color: var(--purple); background: var(--purple-l); }
 .sala-card-v2.indisponivel { border-color: var(--gray-status); background: var(--gray-status-l); }
 
+/* Botões do card: permitem quebra de linha do rótulo e respeitam a largura
+   interna do card. Sem isso, o `white-space: nowrap` global de .btn somado ao
+   `min-width: auto` do flex faz textos longos ("Indisponível para solicitação")
+   ultrapassarem as bordas do botão e do card. */
+.sala-card-v2 .btn {
+  white-space: normal;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  overflow-wrap: break-word;
+}
+
 /* Header do card */
 .sc-header {
   display: flex;
