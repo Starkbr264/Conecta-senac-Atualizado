@@ -45,6 +45,7 @@ import {
   getUserById,
   getUsersByPerfil,
   initDados,
+  isSyncPendenteOwnedBy,
   marcarTodasLidas,
   setOverrideAsync,
   SincronizacaoPendenteError,
@@ -61,6 +62,7 @@ import {
   unidadePadrao,
   type NovoSala,
   type OverrideSala,
+  type SyncPendente,
 } from '../../core/storage';
 import {
   calcStatus,
@@ -1242,30 +1244,54 @@ function mudancasAtrib(): { atribuir: number[]; transferir: Array<[number, strin
   return { atribuir, transferir, remover };
 }
 
-/** Carrega, a partir da fila de sincronização persistida, os ids de turmas
- *  com operação pendente (rede/5xx) ou rejeitada que ainda não foram
- *  reconciliadas, restrito às turmas da unidade. Leitura somente. */
-function carregarPendentesAtrib(): Set<number> {
+/**
+ * Filtra a fila de sincronização para o modal: retorna os ids de turmas da
+ * unidade que possuem operação **realmente pendente** de sincronização
+ * (rede/5xx) do usuário autenticado. Operações rejeitadas (4xx) ficam de fora
+ * (são reconciliadas no save); idem operações de outros usuários, de outras
+ * unidades e legadas sem identidade verificável. Leitura pura — não altera a
+ * fila nem as operações de terceiros.
+ */
+export function filtrarPendentesAtrib(
+  lista: unknown,
+  idsDaUnidade: ReadonlySet<number>,
+  userId: number | undefined,
+): Set<number> {
   const out = new Set<number>();
-  try {
-    const raw = localStorage.getItem('sn_v6_sync_pendentes');
-    if (!raw) return out;
-    const lista = JSON.parse(raw);
-    if (!Array.isArray(lista)) return out;
-    const idsDaUnidade = new Set(atribTurmas.map((t) => Number(t.id)));
-    for (const op of lista) {
-      if (!op || op.estado === 'rejeitada') continue; // rejeitadas são reconciliadas no save
-      const turmas = op?.payload?.alteracoes?.turmas;
-      if (!Array.isArray(turmas)) continue;
-      for (const t of turmas) {
-        const id = Number(t?.id);
-        if (Number.isFinite(id) && idsDaUnidade.has(id)) out.add(id);
-      }
+  if (!Array.isArray(lista)) return out;
+  // Sem sessão identificável (ou id inválido): nada é exibido — não se
+  // assumem pendências de identidade desconhecida.
+  if (typeof userId !== 'number' || !Number.isSafeInteger(userId)) return out;
+  for (const bruto of lista) {
+    const op = bruto as Partial<SyncPendente> | null;
+    if (!op || op.estado === 'rejeitada') continue; // rejeitadas: reconciliadas no save
+    if (!isSyncPendenteOwnedBy(op as SyncPendente, userId)) continue; // só do usuário atual (exclui legadas)
+    const turmas = op.payload?.alteracoes?.turmas;
+    if (!Array.isArray(turmas)) continue;
+    for (const t of turmas) {
+      const id = Number((t as { id?: unknown })?.id);
+      if (Number.isFinite(id) && idsDaUnidade.has(id)) out.add(id);
     }
-  } catch {
-    /* fila inválida: ignora, sem quebrar a renderização */
   }
   return out;
+}
+
+/** Lê (somente) a fila persistida e devolve as turmas da unidade com
+ *  operação pendente do usuário autenticado. */
+function carregarPendentesAtrib(): Set<number> {
+  try {
+    const raw = localStorage.getItem('sn_v6_sync_pendentes');
+    if (!raw) return new Set();
+    const sessao = getSessao();
+    return filtrarPendentesAtrib(
+      JSON.parse(raw),
+      new Set(atribTurmas.map((t) => Number(t.id))),
+      sessao?.id,
+    );
+  } catch {
+    /* fila/sessão ilegível: ignora, sem quebrar a renderização */
+    return new Set();
+  }
 }
 
 /** Atualiza o resumo dinâmico e o estado do botão "Atribuir". */
@@ -1343,7 +1369,7 @@ function renderAtrib(): void {
         id +
         '"' +
         (atribSel.has(id) ? ' checked' : '') +
-        (encerrada ? ' disabled' : '') +
+        (encerrada || atribSalvando ? ' disabled' : '') +
         ' data-change="atribToggle">' +
         '<span class="atrib-corpo">' +
         '<span class="atrib-nome">' +
@@ -1410,6 +1436,79 @@ export function atribToggle(inp: HTMLInputElement | null): void {
   atualizarResumoAtrib();
 }
 
+/** Resultado de uma operação individual do salvamento de atribuição. */
+export interface ResultadoAtrib {
+  ok: boolean;
+  id: number;
+  tipo: string;
+  erro?: unknown;
+}
+
+/**
+ * Classifica o retorno de `updTurmaAsync`: turma válida = sucesso confirmado;
+ * `null` (turma não localizada no cache) = falha local — nenhuma requisição
+ * foi feita, logo não é sucesso nem rejeição HTTP.
+ */
+export function resultadoDaAtualizacao(
+  turma: Turma | null,
+  id: number,
+  tipo: string,
+): ResultadoAtrib {
+  return turma
+    ? { ok: true, id, tipo }
+    : { ok: false, id, tipo, erro: new Error('Turma não localizada no cache local.') };
+}
+
+/**
+ * Classifica os resultados do salvamento nos quatro desfechos: sucesso
+ * confirmado, pendência de sincronização (rede/5xx), rejeição definitiva do
+ * servidor (4xx `ErroApi`) e falha local. Somente rejeições identificadas
+ * como tais entram na reconciliação com o servidor.
+ */
+export function classificarResultadosAtrib(resultados: ResultadoAtrib[]): {
+  concluidas: number;
+  falhas: ResultadoAtrib[];
+  pendentes: number;
+  rejeitadas: number;
+  locais: number;
+  idsRejeitados: number[];
+} {
+  const falhas = resultados.filter((r) => !r.ok);
+  const ehPendente = (r: ResultadoAtrib) => r.erro instanceof SincronizacaoPendenteError;
+  const pendentes = falhas.filter(ehPendente);
+  const rejeitadas = falhas.filter((r) => !ehPendente(r) && r.erro instanceof ErroApi);
+  const locais = falhas.filter((r) => !ehPendente(r) && !(r.erro instanceof ErroApi));
+  return {
+    concluidas: resultados.length - falhas.length,
+    falhas,
+    pendentes: pendentes.length,
+    rejeitadas: rejeitadas.length,
+    locais: locais.length,
+    idsRejeitados: rejeitadas.map((r) => r.id),
+  };
+}
+
+/**
+ * Bloqueio nativo (mouse E teclado) dos controles do modal durante o
+ * salvamento: o atributo `disabled` impede foco e ativação por teclado, o que
+ * `pointer-events: none` sozinho não garante. Turmas encerradas permanecem
+ * desabilitadas em qualquer estado. Restaurável chamando com `false`.
+ */
+function bloquearControlesAtrib(bloqueando: boolean): void {
+  const turmasEl = tryById('mATurmas');
+  if (turmasEl) {
+    turmasEl.classList.toggle('is-saving', bloqueando);
+    turmasEl.setAttribute('aria-busy', String(bloqueando));
+    for (const cb of turmasEl.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
+      cb.disabled = bloqueando || cb.closest('.is-encerrada') !== null;
+    }
+  }
+  const busca = tryById<HTMLInputElement>('mABusca');
+  if (busca) busca.disabled = bloqueando;
+  const enc = tryById<HTMLInputElement>('mAEncerradas');
+  if (enc) enc.disabled = bloqueando;
+}
+
 /** Aplica as mudanças pendentes: atribui, transfere e remove atribuições. */
 export async function salvarAtrib(): Promise<void> {
   if (atribSalvando) return;
@@ -1421,57 +1520,60 @@ export async function salvarAtrib(): Promise<void> {
   }
 
   const btn = tryById<HTMLButtonElement>('mAConfirmar');
-  const turmasEl = tryById('mATurmas');
   const sum = tryById('mASumario');
   if (btn) btn.disabled = true;
-  if (turmasEl) turmasEl.classList.add('is-saving');
-  if (turmasEl) turmasEl.setAttribute('aria-busy', 'true');
+  bloquearControlesAtrib(true);
   if (sum) sum.innerHTML = '<div class="txt3">Salvando alterações…</div>';
 
   try {
-    const ops: Array<Promise<{ ok: boolean; id: number; tipo: string; erro?: unknown }>> = [
+    const ops: Array<Promise<ResultadoAtrib>> = [
       ...atribuir.map((turmaId) =>
         updTurmaAsync(turmaId, { instrutorId: atribInstId })
-          .then(() => ({ ok: true, id: turmaId, tipo: 'atribuída' }))
-          .catch((e) => ({ ok: false, id: turmaId, tipo: 'atribuída', erro: e })),
+          .then((turma) => resultadoDaAtualizacao(turma, turmaId, 'atribuída'))
+          // Rejeições de `confirmar` (pendente/rejeição) viram resultado
+          // classificável — sem isso `Promise.all` rejeitaria e o loop de
+          // classificação/reconciliação nunca executaria.
+          .catch((erro): ResultadoAtrib => ({ ok: false, id: turmaId, tipo: 'atribuída', erro })),
       ),
       ...transferir.map(([turmaId]) =>
         updTurmaAsync(turmaId, { instrutorId: atribInstId })
-          .then(() => ({ ok: true, id: turmaId, tipo: 'transferida' }))
-          .catch((e) => ({ ok: false, id: turmaId, tipo: 'transferida', erro: e })),
+          .then((turma) => resultadoDaAtualizacao(turma, turmaId, 'transferida'))
+          .catch((erro): ResultadoAtrib => ({ ok: false, id: turmaId, tipo: 'transferida', erro })),
       ),
       // `instrutorId` nulo é aceito por `Atualizar<Turma>` e pelo backend
       // (`SincService` usa `longOuNull`; `TurmaService.validar` só valida
       // instrutor quando não nulo).
       ...remover.map((turmaId) =>
         updTurmaAsync(turmaId, { instrutorId: null })
-          .then(() => ({ ok: true, id: turmaId, tipo: 'removida' }))
-          .catch((e) => ({ ok: false, id: turmaId, tipo: 'removida', erro: e })),
+          .then((turma) => resultadoDaAtualizacao(turma, turmaId, 'removida'))
+          .catch((erro): ResultadoAtrib => ({ ok: false, id: turmaId, tipo: 'removida', erro })),
       ),
     ];
 
     const resultados = await Promise.all(ops);
-    const concluidas = resultados.filter((r) => r.ok).length;
-    const falhas = resultados.filter((r) => !r.ok);
-    const pendentes = falhas.filter((r) => r.erro instanceof SincronizacaoPendenteError).length;
-    const rejeitadas = falhas.length - pendentes;
+    const { concluidas, falhas, pendentes, rejeitadas, locais, idsRejeitados } =
+      classificarResultadosAtrib(resultados);
 
-    // Atualiza o conjunto de operações pendentes de sincronização.
+    // Atualiza o conjunto de operações pendentes de sincronização: só
+    // pendências reais entram; sucesso e rejeição confirmada saem; falha
+    // local não criou operação — mantém o estado atual.
     for (const r of resultados) {
-      if (r.ok) atribPendentes.delete(r.id);
-      else if (r.erro instanceof SincronizacaoPendenteError) atribPendentes.add(r.id);
-      else atribPendentes.delete(r.id); // rejeição definitiva: reconciliada
+      if (r.ok) {
+        atribPendentes.delete(r.id);
+      } else if (r.erro instanceof SincronizacaoPendenteError) {
+        atribPendentes.add(r.id);
+      } else if (r.erro instanceof ErroApi) {
+        atribPendentes.delete(r.id); // rejeição definitiva: reconciliada a seguir
+      }
     }
 
-    // Reconcilia turmas rejeitadas definitivamente (4xx) com o estado confirmado
-    // pelo servidor, buscando apenas o registro afetado (endpoint público de
-    // leitura, sem alterar contrato). Operações pendentes (rede/5xx) preservam
-    // o cache otimista e a fila de sincronização.
+    // Reconcilia com o servidor apenas rejeições definitivas (4xx)
+    // identificadas como `ErroApi`, buscando o estado confirmado via
+    // `GET /api/dados` (autenticado e com escopo da unidade do usuário).
+    // Operações pendentes (rede/5xx) preservam o cache otimista e a fila;
+    // falhas locais não têm o que reconciliar.
     let reconciliadas = 0;
     let reconciliacaoFalhou = false;
-    const idsRejeitados = falhas
-      .filter((r) => !(r.erro instanceof SincronizacaoPendenteError))
-      .map((r) => r.id);
     for (const id of idsRejeitados) {
       try {
         const banco = await buscarDados();
@@ -1506,19 +1608,19 @@ export async function salvarAtrib(): Promise<void> {
     atualizarResumoAtrib();
 
     if (falhas.length) {
-      const detalhe = pendentes
-        ? `${pendentes} pendente(s) de sincronização`
-        : rejeitadas
-          ? `${rejeitadas} recusada(s) pelo servidor`
-          : `${falhas.length} falharam`;
+      const detalhes: string[] = [];
+      if (pendentes) detalhes.push(`${pendentes} pendente(s) de sincronização`);
+      if (rejeitadas) detalhes.push(`${rejeitadas} recusada(s) pelo servidor`);
+      if (locais) detalhes.push(`${locais} falha(s) local(is)`);
+      const detalhe = detalhes.join(', ');
       const reconcInfo = idsRejeitados.length
         ? reconciliacaoFalhou
           ? ' (não foi possível confirmar o estado no servidor)'
           : ` (${reconciliadas} reconciliada(s) com o servidor)`
         : '';
+      const filaInfo = pendentes ? ' As operações pendentes permanecem na fila.' : '';
       toast(
-        `Atribuição parcial: ${concluidas} concluída(s), ${falhas.length} falharam (${detalhe})${reconcInfo}. ` +
-          'As operações pendentes permanecem na fila.',
+        `Atribuição parcial: ${concluidas} concluída(s), ${falhas.length} falharam (${detalhe})${reconcInfo}.${filaInfo}`,
         'aviso',
       );
       // Mantém o modal aberto para intervenção.
@@ -1537,11 +1639,7 @@ export async function salvarAtrib(): Promise<void> {
     toast('Atribuição mantida localmente, aguardando sincronização.', 'aviso');
   } finally {
     atribSalvando = false;
-    const turmasEl = tryById('mATurmas');
-    if (turmasEl) {
-      turmasEl.classList.remove('is-saving');
-      turmasEl.setAttribute('aria-busy', 'false');
-    }
+    bloquearControlesAtrib(false);
     atualizarResumoAtrib();
   }
 }
