@@ -37,6 +37,9 @@ registrarAcoes({
 
   // --- Instrutores ---
   abrirAtrib: ({ num }) => coordenador.abrirAtrib(num ?? 0),
+  atribBusca: ({ campo }) => coordenador.atribBusca(campo?.value ?? ''),
+  atribEncerradas: ({ campo }) => coordenador.atribEncerradas(!!campo?.checked),
+  atribToggle: ({ campo }) => coordenador.atribToggle(campo),
   salvarAtrib: () => void coordenador.salvarAtrib(),
   ovClick: ({ alvo }) => coordenador.ovClick(alvo as HTMLElement),
   confirmarMotivoSala: () => void coordenador.confirmarMotivoSala(),

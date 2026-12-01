@@ -55,7 +55,9 @@ import {
   responderSolicAsync,
   cancelarSolicAsync,
   cacheDashboardConfiavel,
+  CACHE,
   invalidatePendingDataRead,
+  salvarPrivado,
   unidadePadrao,
   type NovoSala,
   type OverrideSala,
@@ -73,7 +75,7 @@ import {
 import { fmsg, fmsgHide, modalAbrir, modalFechar, toast } from '../../core/ui';
 import { getSessao } from '../../core/theme';
 import { initLogo, initSidebar, requirePerfil } from '../../core/auth';
-import { ErroApi, buscarStatusSalas, type SalaStatusRemoto } from '../../core/api';
+import { ErroApi, buscarStatusSalas, buscarDados, type SalaStatusRemoto } from '../../core/api';
 import { carregarConfiguracaoTemporal, classificarTurno, hojeTemporalISO } from '../../core/temporal';
 import {
   filtrarLista,
@@ -1206,83 +1208,342 @@ function renderInstCoord(): void {
     .join('');
 }
 
+// --- Atribuição de turmas ao instrutor (modal) -------------------
+// Estado do modal: snapshot das turmas da unidade, seleção atual e filtros.
+// O resumo é derivado desses dados a cada mudança (nenhum estado duplicado).
+
+let atribInstId = 0;
+let atribTurmas: Turma[] = [];
+let atribSel = new Set<number>();
+let atribBuscaValor = '';
+let atribEncerradasOn = false;
+let atribSalvando = false;
+let atribPendentes = new Set<number>();
+
+/** Lista de mudanças pendentes: atribuir, transferir (de quem) e remover. */
+function mudancasAtrib(): { atribuir: number[]; transferir: Array<[number, string]>; remover: number[] } {
+  const atribuir: number[] = [];
+  const transferir: Array<[number, string]> = [];
+  const remover: number[] = [];
+  for (const t of atribTurmas) {
+    if (calcStatus(t) === 'encerrada') continue; // encerradas ficam desabilitadas: nunca mudam
+    const id = Number(t.id);
+    const base = t.instrutorId ?? null;
+    const marcada = atribSel.has(id);
+    if (marcada && base === null) {
+      atribuir.push(id);
+    } else if (marcada && base !== null && base !== atribInstId) {
+      const outro = getUserById(base);
+      transferir.push([id, outro ? outro.nome : 'outro instrutor']);
+    } else if (!marcada && base === atribInstId) {
+      remover.push(id);
+    }
+  }
+  return { atribuir, transferir, remover };
+}
+
+/** Carrega, a partir da fila de sincronização persistida, os ids de turmas
+ *  com operação pendente (rede/5xx) ou rejeitada que ainda não foram
+ *  reconciliadas, restrito às turmas da unidade. Leitura somente. */
+function carregarPendentesAtrib(): Set<number> {
+  const out = new Set<number>();
+  try {
+    const raw = localStorage.getItem('sn_v6_sync_pendentes');
+    if (!raw) return out;
+    const lista = JSON.parse(raw);
+    if (!Array.isArray(lista)) return out;
+    const idsDaUnidade = new Set(atribTurmas.map((t) => Number(t.id)));
+    for (const op of lista) {
+      if (!op || op.estado === 'rejeitada') continue; // rejeitadas são reconciliadas no save
+      const turmas = op?.payload?.alteracoes?.turmas;
+      if (!Array.isArray(turmas)) continue;
+      for (const t of turmas) {
+        const id = Number(t?.id);
+        if (Number.isFinite(id) && idsDaUnidade.has(id)) out.add(id);
+      }
+    }
+  } catch {
+    /* fila inválida: ignora, sem quebrar a renderização */
+  }
+  return out;
+}
+
+/** Atualiza o resumo dinâmico e o estado do botão "Atribuir". */
+function atualizarResumoAtrib(): void {
+  const { atribuir, transferir, remover } = mudancasAtrib();
+  const temMudanca = atribuir.length + transferir.length + remover.length > 0;
+  const linhas: string[] = [];
+  if (atribuir.length) {
+    linhas.push(atribuir.length === 1 ? '1 turma será atribuída' : `${atribuir.length} turmas serão atribuídas`);
+  }
+  if (transferir.length) {
+    const nomes = Array.from(new Set(transferir.map(([, nome]) => nome))).join(', ');
+    linhas.push(
+      transferir.length === 1
+        ? `1 será transferida de ${nomes}`
+        : `${transferir.length} serão transferidas de ${nomes}`,
+    );
+  }
+  if (remover.length) {
+    linhas.push(remover.length === 1 ? '1 será removida' : `${remover.length} serão removidas`);
+  }
+  // Visibilidade de operações pendentes (rede/5xx) que ainda não foram
+  // confirmadas pelo servidor: não confundir com operação concluída.
+  const pendentesNomes = [...atribPendentes]
+    .map((id) => atribTurmas.find((t) => Number(t.id) === id)?.nome)
+    .filter((n): n is string => !!n);
+  if (pendentesNomes.length) {
+    linhas.push('Pendente de sincronização: ' + pendentesNomes.join(', '));
+  }
+  const sum = tryById('mASumario');
+  if (sum) {
+    sum.innerHTML = linhas.length
+      ? linhas.map((l) => `<div>${esc(l)}</div>`).join('')
+      : '<div class="txt3">Nenhuma alteração.</div>';
+  }
+  const btn = tryById<HTMLButtonElement>('mAConfirmar');
+  if (btn) btn.disabled = !temMudanca || atribSalvando;
+}
+
+/** Renderiza a lista (coluna única) aplicando busca e filtro de encerradas. */
+function renderAtrib(): void {
+  const cont = tryById('mATurmas');
+  if (cont === null) return;
+  if (!atribTurmas.length) {
+    cont.innerHTML = '<div class="txt3">Nenhuma turma cadastrada nesta unidade.</div>';
+    atualizarResumoAtrib();
+    return;
+  }
+  const q = atribBuscaValor.trim().toLowerCase();
+  const visiveis = atribTurmas.filter((t) => {
+    if (calcStatus(t) === 'encerrada' && !atribEncerradasOn) return false;
+    if (!q) return true;
+    return `${t.nome} ${t.curso ?? ''}`.toLowerCase().includes(q);
+  });
+  if (!visiveis.length) {
+    cont.innerHTML = '<div class="txt3">Nenhuma turma encontrada.</div>';
+    atualizarResumoAtrib();
+    return;
+  }
+  cont.innerHTML = visiveis
+    .map((t) => {
+      const id = Number(t.id);
+      const encerrada = calcStatus(t) === 'encerrada';
+      const base = t.instrutorId ?? null;
+      const selo =
+        base === atribInstId
+          ? { cls: 'ok', txt: 'Atribuída' }
+          : base !== null
+            ? { cls: 'xfer', txt: 'Era de ' + (getUserById(base)?.nome ?? 'outro instrutor') }
+            : { cls: 'none', txt: 'Sem instrutor' };
+      const meta = [t.curso, t.turno].filter(Boolean).join(' · ');
+      return (
+        '<label class="atrib-item' + (encerrada ? ' is-encerrada' : '') + '">' +
+        '<input type="checkbox" value="' +
+        id +
+        '"' +
+        (atribSel.has(id) ? ' checked' : '') +
+        (encerrada ? ' disabled' : '') +
+        ' data-change="atribToggle">' +
+        '<span class="atrib-corpo">' +
+        '<span class="atrib-nome">' +
+        esc(t.nome) +
+        '</span>' +
+        '<span class="atrib-meta">' +
+        esc(meta) +
+        '</span>' +
+        '</span>' +
+        '<span class="atrib-selo ' +
+        selo.cls +
+        '">' +
+        esc(selo.txt) +
+        '</span>' +
+        '</label>'
+      );
+    })
+    .join('');
+  atualizarResumoAtrib();
+}
+
 /** Abre o modal de atribuicao de turmas (multi-selecao). */
 export function abrirAtrib(instId: number): void {
-  byId<HTMLInputElement>('mAInstId').value = String(instId);
+  atribInstId = instId;
   const inst = getUserById(instId);
   setText('mATit', 'Atribuir turmas a ' + (inst ? inst.nome : 'instrutor'));
 
-  const cont = tryById('mATurmas');
-  if (cont === null) return;
-  const turmas = getTurmas()
+  atribTurmas = getTurmas()
     .filter((t) => t.unidadeId === uid())
     .sort((a, b) => String(a.nome).localeCompare(String(b.nome)));
+  atribSel = new Set(atribTurmas.filter((t) => t.instrutorId === instId).map((t) => Number(t.id)));
+  atribBuscaValor = '';
+  atribEncerradasOn = false;
+  atribPendentes = carregarPendentesAtrib();
+  const busca = tryById<HTMLInputElement>('mABusca');
+  if (busca) busca.value = '';
+  const enc = tryById<HTMLInputElement>('mAEncerradas');
+  if (enc) enc.checked = false;
 
-  if (!turmas.length) {
-    cont.innerHTML = '<div class="txt2">Nenhuma turma cadastrada nesta unidade.</div>';
-  } else {
-    cont.innerHTML = turmas
-      .map((t) => {
-        const atual = t.instrutorId ? getUserById(t.instrutorId) : null;
-        const checked = t.instrutorId === instId ? ' checked' : '';
-        const atualTxt = atual
-          ? t.instrutorId === instId
-            ? 'Ja atribuida a este instrutor'
-            : 'Atual: ' + esc(atual.nome)
-          : 'Sem instrutor';
-        return (
-          '<label style="display:flex;align-items:flex-start;gap:10px;border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--surface)">' +
-          '<input type="checkbox" value="' +
-          t.id +
-          '"' +
-          checked +
-          ' style="margin-top:3px">' +
-          '<span style="flex:1">' +
-          '<strong>' +
-          esc(t.nome) +
-          '</strong>' +
-          '<span style="display:block;font-size:.78rem;color:var(--text2);margin-top:2px">' +
-          esc(t.curso || '') +
-          ' - ' +
-          esc(t.turno || '') +
-          '</span>' +
-          '<span style="display:block;font-size:.72rem;color:var(--text3);margin-top:2px">' +
-          esc(atualTxt) +
-          ' - ' +
-          esc(labelStatus(calcStatus(t))) +
-          '</span>' +
-          '</span>' +
-          '</label>'
-        );
-      })
-      .join('');
-  }
-  fmsgHide('mAMsg');
+  renderAtrib();
   modalAbrir('modalAtrib');
 }
 
-/** Aplica as turmas marcadas no modal de atribuicao. */
+export function atribBusca(valor: string): void {
+  if (atribSalvando) return;
+  atribBuscaValor = valor;
+  renderAtrib();
+}
+
+/** Alterna a exibição de turmas encerradas (`data-change` no checkbox). */
+export function atribEncerradas(on: boolean): void {
+  if (atribSalvando) return;
+  atribEncerradasOn = on;
+  renderAtrib();
+}
+
+/** Marca/desmarca uma turma na lista (`data-change` em cada checkbox). */
+export function atribToggle(inp: HTMLInputElement | null): void {
+  if (atribSalvando || !inp) return;
+  const id = Number(inp.value);
+  if (!Number.isFinite(id)) return;
+  if (inp.checked) atribSel.add(id);
+  else atribSel.delete(id);
+  atualizarResumoAtrib();
+}
+
+/** Aplica as mudanças pendentes: atribui, transfere e remove atribuições. */
 export async function salvarAtrib(): Promise<void> {
-  const instId = parseInt(byId<HTMLInputElement>('mAInstId').value, 10);
-  const ids = Array.from(
-    document.querySelectorAll<HTMLInputElement>('#mATurmas input[type="checkbox"]:checked'),
-  )
-    .map((i) => parseInt(i.value, 10))
-    .filter(Boolean);
-  if (!ids.length) {
-    fmsg('mAMsg', 'erro', 'Selecione ao menos uma turma.');
+  if (atribSalvando) return;
+  atribSalvando = true;
+  const { atribuir, transferir, remover } = mudancasAtrib();
+  if (!atribuir.length && !transferir.length && !remover.length) {
+    atribSalvando = false;
     return;
   }
+
+  const btn = tryById<HTMLButtonElement>('mAConfirmar');
+  const turmasEl = tryById('mATurmas');
+  const sum = tryById('mASumario');
+  if (btn) btn.disabled = true;
+  if (turmasEl) turmasEl.classList.add('is-saving');
+  if (turmasEl) turmasEl.setAttribute('aria-busy', 'true');
+  if (sum) sum.innerHTML = '<div class="txt3">Salvando alterações…</div>';
+
   try {
-    await Promise.all(ids.map((turmaId) => updTurmaAsync(turmaId, { instrutorId: instId })));
-    toast(ids.length === 1 ? 'Turma atribuida!' : 'Turmas atribuidas!', 'ok');
-  } catch {
+    const ops: Array<Promise<{ ok: boolean; id: number; tipo: string; erro?: unknown }>> = [
+      ...atribuir.map((turmaId) =>
+        updTurmaAsync(turmaId, { instrutorId: atribInstId })
+          .then(() => ({ ok: true, id: turmaId, tipo: 'atribuída' }))
+          .catch((e) => ({ ok: false, id: turmaId, tipo: 'atribuída', erro: e })),
+      ),
+      ...transferir.map(([turmaId]) =>
+        updTurmaAsync(turmaId, { instrutorId: atribInstId })
+          .then(() => ({ ok: true, id: turmaId, tipo: 'transferida' }))
+          .catch((e) => ({ ok: false, id: turmaId, tipo: 'transferida', erro: e })),
+      ),
+      // `instrutorId` nulo é aceito por `Atualizar<Turma>` e pelo backend
+      // (`SincService` usa `longOuNull`; `TurmaService.validar` só valida
+      // instrutor quando não nulo).
+      ...remover.map((turmaId) =>
+        updTurmaAsync(turmaId, { instrutorId: null })
+          .then(() => ({ ok: true, id: turmaId, tipo: 'removida' }))
+          .catch((e) => ({ ok: false, id: turmaId, tipo: 'removida', erro: e })),
+      ),
+    ];
+
+    const resultados = await Promise.all(ops);
+    const concluidas = resultados.filter((r) => r.ok).length;
+    const falhas = resultados.filter((r) => !r.ok);
+    const pendentes = falhas.filter((r) => r.erro instanceof SincronizacaoPendenteError).length;
+    const rejeitadas = falhas.length - pendentes;
+
+    // Atualiza o conjunto de operações pendentes de sincronização.
+    for (const r of resultados) {
+      if (r.ok) atribPendentes.delete(r.id);
+      else if (r.erro instanceof SincronizacaoPendenteError) atribPendentes.add(r.id);
+      else atribPendentes.delete(r.id); // rejeição definitiva: reconciliada
+    }
+
+    // Reconcilia turmas rejeitadas definitivamente (4xx) com o estado confirmado
+    // pelo servidor, buscando apenas o registro afetado (endpoint público de
+    // leitura, sem alterar contrato). Operações pendentes (rede/5xx) preservam
+    // o cache otimista e a fila de sincronização.
+    let reconciliadas = 0;
+    let reconciliacaoFalhou = false;
+    const idsRejeitados = falhas
+      .filter((r) => !(r.erro instanceof SincronizacaoPendenteError))
+      .map((r) => r.id);
+    for (const id of idsRejeitados) {
+      try {
+        const banco = await buscarDados();
+        const remota = banco.turmas?.find((t) => Number(t.id) === id);
+        const idx = atribTurmas.findIndex((t) => Number(t.id) === id);
+        if (idx >= 0 && remota) {
+          atribTurmas[idx] = { ...atribTurmas[idx], instrutorId: remota.instrutorId ?? null };
+          const cacheIdx = CACHE.turmas.findIndex((t) => Number(t.id) === id);
+          if (cacheIdx >= 0) {
+            CACHE.turmas[cacheIdx] = { ...CACHE.turmas[cacheIdx], instrutorId: remota.instrutorId ?? null };
+          }
+          salvarPrivado('turmas', CACHE.turmas);
+          reconciliadas++;
+        } else {
+          reconciliacaoFalhou = true;
+        }
+      } catch {
+        reconciliacaoFalhou = true;
+      }
+    }
+
+    // Reconcilia a seleção com o cache real (não reenvia o que já foi aceito).
+    atribTurmas = getTurmas()
+      .filter((t) => t.unidadeId === uid())
+      .sort((a, b) => String(a.nome).localeCompare(String(b.nome)));
+    atribSel = new Set(
+      atribTurmas
+        .filter((t) => t.instrutorId === atribInstId && calcStatus(t) !== 'encerrada')
+        .map((t) => Number(t.id)),
+    );
+    renderAtrib();
+    atualizarResumoAtrib();
+
+    if (falhas.length) {
+      const detalhe = pendentes
+        ? `${pendentes} pendente(s) de sincronização`
+        : rejeitadas
+          ? `${rejeitadas} recusada(s) pelo servidor`
+          : `${falhas.length} falharam`;
+      const reconcInfo = idsRejeitados.length
+        ? reconciliacaoFalhou
+          ? ' (não foi possível confirmar o estado no servidor)'
+          : ` (${reconciliadas} reconciliada(s) com o servidor)`
+        : '';
+      toast(
+        `Atribuição parcial: ${concluidas} concluída(s), ${falhas.length} falharam (${detalhe})${reconcInfo}. ` +
+          'As operações pendentes permanecem na fila.',
+        'aviso',
+      );
+      // Mantém o modal aberto para intervenção.
+      return;
+    }
+
+    const partes: string[] = [];
+    if (atribuir.length) partes.push(atribuir.length === 1 ? '1 atribuída' : `${atribuir.length} atribuídas`);
+    if (transferir.length) partes.push(transferir.length === 1 ? '1 transferida' : `${transferir.length} transferidas`);
+    if (remover.length) partes.push(remover.length === 1 ? '1 removida' : `${remover.length} removidas`);
+    toast('Atribuição atualizada: ' + partes.join(', ') + '.', 'ok');
+    modalFechar('modalAtrib');
+    rdInstrutores();
+    rdTurmas();
+  } catch (erro) {
     toast('Atribuição mantida localmente, aguardando sincronização.', 'aviso');
-    return;
+  } finally {
+    atribSalvando = false;
+    const turmasEl = tryById('mATurmas');
+    if (turmasEl) {
+      turmasEl.classList.remove('is-saving');
+      turmasEl.setAttribute('aria-busy', 'false');
+    }
+    atualizarResumoAtrib();
   }
-  modalFechar('modalAtrib');
-  rdInstrutores();
-  rdTurmas();
 }
 
 // ---------------------------------------------------------------------------
