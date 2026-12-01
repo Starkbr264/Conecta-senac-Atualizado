@@ -267,3 +267,78 @@
   #modalUser .mu-ajuda { flex-direction: column; gap: 2px; }
   #modalUser .mu-contador { align-self: flex-end; }
 }
+
+/* ── Modal: atribuição de turmas ao instrutor ──────────────────── */
+#modalAtrib .modal-box { max-width: min(560px, 92vw); }
+
+/* Lista em coluna única com rolagem (substitui a classe .chips, que
+   aplicava flex-wrap e quebrava os itens em uma segunda coluna). */
+#mATurmas {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+#mATurmas.is-saving { pointer-events: none; opacity: .6; }
+
+/* Item da lista: neutraliza o estilo de `.ff label`/`.ff input`
+   (caixa alta, checkbox largura total) herdado do formulário. */
+.ff .atrib-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  cursor: pointer;
+  border: 1px solid var(--border2);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: .9rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+.ff .atrib-item:has(input:checked) { border-color: var(--primary); background: var(--primary-l); }
+.ff .atrib-item input[type="checkbox"] { width: auto; padding: 0; margin-top: 3px; flex: none; }
+.ff .atrib-item.is-encerrada { opacity: .6; cursor: not-allowed; }
+
+.atrib-corpo { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.atrib-nome { font-weight: 600; }
+.atrib-meta { font-size: .78rem; color: var(--text2); }
+
+/* Selos de situação da atribuição */
+.atrib-selo {
+  flex: none;
+  font-size: .7rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.atrib-selo.ok    { background: var(--green-l); color: var(--green); border: 1px solid rgba(5,150,105,.35); }
+.atrib-selo.xfer  { background: var(--amber-l); color: var(--amber); border: 1px solid rgba(217,119,6,.35); }
+.atrib-selo.none  { background: var(--surface2); color: var(--text3); border: 1px solid var(--border2); }
+
+/* Opção "Mostrar encerradas" em texto normal (não herda `.ff label`) */
+.ff .atrib-enc {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: .84rem;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text2);
+  cursor: pointer;
+}
+.ff .atrib-enc input { width: auto; padding: 0; }
+
+/* Resumo dinâmico das alterações antes de confirmar */
+.atrib-sumario { font-size: .85rem; line-height: 1.55; color: var(--text2); }
+.atrib-sumario:empty { display: none; }
+
+/* Confirmação desabilitada enquanto não há alterações */
+#modalAtrib .btn:disabled { opacity: .55; cursor: not-allowed; transform: none; box-shadow: none; }
+#modalAtrib .btn:disabled:hover { transform: none; box-shadow: none; }

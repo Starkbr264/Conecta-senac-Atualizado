@@ -224,7 +224,7 @@ function lerPrivado<T>(key: Colecao): T[] {
   return namespace ? lv<T>(namespace) : [];
 }
 
-function salvarPrivado(key: Colecao, valor: unknown): void {
+export function salvarPrivado(key: Colecao, valor: unknown): void {
   const namespace = chavePrivada(key);
   if (namespace) sv(namespace, valor);
 }

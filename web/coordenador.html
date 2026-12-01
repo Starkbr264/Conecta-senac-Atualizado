@@ -304,21 +304,24 @@
 </div>
 
 
-<div class="modal-overlay" id="modalAtrib" style="display:none">
+<div class="modal-overlay" id="modalAtrib" style="display:none" role="dialog" aria-modal="true" aria-labelledby="mATit">
   <div class="modal-box">
     <div class="modal-title">
       <span id="mATit">Atribuir Turma ao Instrutor</span>
-      <button class="modal-close" data-action="modalFechar" data-arg="modalAtrib" title="Fechar"><i class="ph ph-x"></i></button>
+      <button class="modal-close" data-action="modalFechar" data-arg="modalAtrib" title="Fechar" aria-label="Fechar"><i class="ph ph-x"></i></button>
     </div>
-    <input type="hidden" id="mAInstId">
     <div class="ff">
-      <label>Turmas</label>
-      <div id="mATurmas" class="chips" style="display:flex;flex-direction:column;align-items:stretch;gap:8px;max-height:280px;overflow:auto"></div>
-      <div id="mAMsg" class="fmsg"></div>
+      <label for="mABusca">Buscar turma ou curso</label>
+      <input type="search" id="mABusca" placeholder="Buscar turma ou curso…" data-input="atribBusca" aria-label="Buscar turma ou curso">
+      <label class="atrib-enc" for="mAEncerradas">
+        <input type="checkbox" id="mAEncerradas" data-change="atribEncerradas"> Mostrar encerradas
+      </label>
+      <div id="mATurmas"></div>
+      <div id="mASumario" class="atrib-sumario" role="status" aria-live="polite" aria-atomic="true"></div>
     </div>
     <div class="modal-foot">
       <button class="btn btn-ghost" data-action="modalFechar" data-arg="modalAtrib"><i class="ph ph-x"></i> Cancelar</button>
-      <button class="btn btn-primary" data-action="salvarAtrib"><i class="ph ph-check"></i> Atribuir</button>
+      <button class="btn btn-primary" id="mAConfirmar" data-action="salvarAtrib" disabled><i class="ph ph-check"></i> Atribuir</button>
     </div>
   </div>
 </div>
