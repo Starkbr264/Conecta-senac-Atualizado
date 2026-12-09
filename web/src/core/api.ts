@@ -25,8 +25,12 @@
 
 import type {
   BancoDados,
+  Chave,
+  DevolucaoChaveRequest,
+  HistoricoChave,
   RespostaErro,
   RespostaLogin,
+  RetiradaChaveRequest,
   Sessao,
   Unidade,
   Usuario,
@@ -64,7 +68,7 @@ function resolverBase(): string {
   const env = import.meta.env?.VITE_API_BASE as string | undefined;
   if (typeof env === 'string' && env !== '') return materializar(env);
 
-  return 'https://conecta-senac.onrender.com';
+  return 'https://conecta-senac-test.onrender.com';
 }
 
 /** Traduz o sentinela para a origem real; qualquer outro valor passa direto. */
@@ -110,7 +114,7 @@ export const EH_MODO_MOCK: boolean = MODO_API === 'mock';
 export const URL_MOCK_PADRAO = 'http://localhost:3333';
 
 /** URL do backend Spring Boot (`backend/demo`) — modo PRODUCAO. */
-export const URL_PRODUCAO_PADRAO = 'https://conecta-senac.onrender.com';
+export const URL_PRODUCAO_PADRAO = 'https://conecta-senac-test.onrender.com';
 
 function resolverModo(): ModoApi {
   const explicito = explicitoModo();
@@ -175,7 +179,7 @@ export const API_TIMEOUT_MS: number = resolverTimeoutMs();
 function resolverTimeoutMs(): number {
   const bruto = import.meta.env?.VITE_API_TIMEOUT_MS;
   const n = typeof bruto === 'string' && bruto !== '' ? Number(bruto) : NaN;
-  return Number.isFinite(n) && n > 0 ? n : 25_000;
+  return Number.isFinite(n) && n > 0 ? n : 8_000;
 }
 
 /** Token JWT armazenado apos o login (localStorage). */
@@ -307,6 +311,56 @@ export function logoutRemoto(): Promise<unknown> {
 /** Restaura o banco de demonstracao (`POST /api/reset`). */
 export function resetarDados(): Promise<unknown> {
   return apiPost<unknown>('/api/reset');
+}
+
+/** Filtros opcionais suportados por `GET /api/chaves/historico`. */
+export interface FiltrosHistoricoChave {
+  unidadeId?: number | null;
+  chaveId?: number | null;
+}
+
+/** Lista o historico de movimentacoes de chaves (`GET /api/chaves/historico`). */
+export function listarHistoricoChaves(
+  filtros?: FiltrosHistoricoChave,
+): Promise<HistoricoChave[]> {
+  const params = new URLSearchParams();
+  if (filtros?.unidadeId !== undefined && filtros.unidadeId !== null) {
+    params.set('unidadeId', String(filtros.unidadeId));
+  }
+  if (filtros?.chaveId !== undefined && filtros.chaveId !== null) {
+    params.set('chaveId', String(filtros.chaveId));
+  }
+  const qs = params.toString();
+  return apiGet<HistoricoChave[]>(`/api/chaves/historico${qs ? `?${qs}` : ''}`);
+}
+
+/** Lista o historico de uma chave especifica (`GET /api/chaves/{id}/historico`). */
+export function listarHistoricoChavePorId(chaveId: number): Promise<HistoricoChave[]> {
+  return apiGet<HistoricoChave[]>(
+    `/api/chaves/${encodeURIComponent(String(chaveId))}/historico`,
+  );
+}
+
+/** Registra a retirada de uma chave (`POST /api/chaves/{id}/retirada`). */
+export function registrarRetiradaChaveApi(
+  chaveId: number,
+  payload: RetiradaChaveRequest,
+): Promise<Chave> {
+  return apiPost<Chave>(
+    `/api/chaves/${encodeURIComponent(String(chaveId))}/retirada`,
+    payload,
+  );
+}
+
+/** Registra a devolucao de uma chave (`POST /api/chaves/{id}/devolucao`). */
+export function registrarDevolucaoChaveApi(
+  chaveId: number,
+  payload?: DevolucaoChaveRequest,
+): Promise<Chave> {
+  return apiPost<Chave>(
+    `/api/chaves/${encodeURIComponent(String(chaveId))}/devolucao`,
+    payload ?? {},
+  );
 }
 
 /** Extrai o usuario de uma resposta de login em qualquer formato aceito. */

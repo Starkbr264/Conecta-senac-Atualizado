@@ -10,11 +10,28 @@
  *  - fonte da verdade:    `GET /api/dados` em `server/index.js`.
  */
 
-import { buscarDados, buscarUnidadesPublicas, login as loginRemoto, sincronizar, extrairUsuarioLogin, salvarToken, obterToken } from './api';
+import {
+  buscarDados,
+  buscarUnidadesPublicas,
+  EH_MODO_MOCK,
+  ErroApi,
+  extrairUsuarioLogin,
+  listarHistoricoChaves,
+  login as loginRemoto,
+  obterToken,
+  registrarDevolucaoChaveApi,
+  registrarRetiradaChaveApi,
+  salvarToken,
+  sincronizar,
+  type FiltrosHistoricoChave,
+} from './api';
+import { gerarSeedInicial } from './seed';
 import { getSessao } from './theme';
 import type {
+  AcaoHistoricoChave,
   Atualizar,
   Chave,
+  HistoricoChave,
   NovaChave,
   NovaNotificacao,
   NovaReserva,
@@ -48,6 +65,7 @@ export const K = {
   turmas: 'sn_v6_turmas',
   reservas: 'sn_v6_reservas',
   chaves: 'sn_v6_chaves',
+  historicoChaves: 'sn_v6_historico_chaves',
   notificacoes: 'sn_v6_notificacoes',
   solicitacoes: 'sn_v6_solicitacoes',
   sessao: 'sn_v6_sessao',
@@ -77,6 +95,7 @@ export interface CacheDados {
   turmas: Turma[];
   reservas: Reserva[];
   chaves: Chave[];
+  historicoChaves: HistoricoChave[];
   notificacoes: Notificacao[];
   solicitacoes: Solicitacao[];
   loaded: boolean;
@@ -97,6 +116,7 @@ export const CACHE: CacheDados = {
   turmas: [],
   reservas: [],
   chaves: [],
+  historicoChaves: [],
   notificacoes: [],
   solicitacoes: [],
   loaded: false,
@@ -144,7 +164,7 @@ export function lowerPerfil(v: unknown): string {
   return String(v ?? '').toLowerCase();
 }
 
-/** Recarrega o cache a partir do `localStorage`. */
+/** Recarrega o cache a partir do `localStorage` (aplicando o seed inicial caso esteja vazio). */
 export function loadCache(): void {
   CACHE.usuarios = lv<Usuario>(K.usuarios);
   CACHE.unidades = lv<Unidade>(K.unidades);
@@ -152,8 +172,19 @@ export function loadCache(): void {
   CACHE.turmas = lv<Turma>(K.turmas);
   CACHE.reservas = lv<Reserva>(K.reservas);
   CACHE.chaves = lv<Chave>(K.chaves);
+  CACHE.historicoChaves = lv<HistoricoChave>(K.historicoChaves);
   CACHE.notificacoes = lv<Notificacao>(K.notificacoes);
   CACHE.solicitacoes = lv<Solicitacao>(K.solicitacoes);
+
+  if (CACHE.unidades.length === 0) {
+    const seed = gerarSeedInicial();
+    COLECOES.forEach((chave) => {
+      if (CACHE[chave].length === 0) {
+        (CACHE[chave] as unknown[]) = seed[chave] as unknown[];
+        sv(K[chave], seed[chave]);
+      }
+    });
+  }
 }
 
 /** Grava a colecao no localStorage e a propaga ao servidor. */
@@ -224,10 +255,12 @@ export async function sincronizarServidor(): Promise<void> {
   if (!obterToken()) {
     try {
       const unidades = await buscarUnidadesPublicas();
-      CACHE.unidades = unidades;
-      sv(K.unidades, unidades);
+      if (Array.isArray(unidades) && unidades.length > 0) {
+        CACHE.unidades = unidades;
+        sv(K.unidades, unidades);
+      }
     } catch {
-      /* API indisponivel: preserva o cache local e segue offline. */
+      /* API indisponivel: preserva o cache/seed local e segue offline. */
     }
     return;
   }
@@ -489,7 +522,10 @@ export async function loginUser(email: string, senha: string): Promise<Usuario |
     if (usuario) {
       // armazena o token JWT para uso nas proximas requisicoes
       const token = (resposta as { token?: string }).token;
-      if (token) salvarToken(token);
+      if (token) {
+        salvarToken(token);
+        await sincronizarServidor();
+      }
       return usuario;
     }
   } catch (e) {
@@ -501,15 +537,16 @@ export async function loginUser(email: string, senha: string): Promise<Usuario |
     /* offline: cai para a validacao local */
   }
 
-  // Modo offline: nao validamos senha localmente (seguranca).
-  // Se existir um token JWT armazenado, permite acesso com o usuario em cache.
-  const token = obterToken();
-  if (token) {
-    const alvo = email.toLowerCase();
-    const u = CACHE.usuarios.find(
-      (x) => (x.email ?? '').toLowerCase() === alvo,
-    );
-    if (u) return { ...u };
+  // Modo offline (servidor inacessivel / cold start timeout):
+  // Consulta o usuario no cache/seed local. Se o registro em cache tiver senha
+  // definida, compara com a senha informada; se estiver vazio (seed seguro),
+  // permite o acesso offline para o e-mail cadastrado.
+  const alvo = email.toLowerCase();
+  const u = CACHE.usuarios.find(
+    (x) => (x.email ?? '').toLowerCase() === alvo,
+  );
+  if (u && (!u.senha || u.senha === senha)) {
+    return { ...u };
   }
 
   return null;
@@ -764,7 +801,144 @@ export function deleteChave(id: number | string): void {
   return delChave(id);
 }
 
-/** Registra a retirada de uma chave por um instrutor. */
+/** Opcoes opcionais de auditoria para retirada/devolucao de chaves. */
+export interface OpcoesMovimentacaoChave {
+  operadorRecepcao?: string | null;
+  observacao?: string | null;
+}
+
+/** Resultado da consulta de historico de chaves com origem explicita. */
+export interface ResultadoHistoricoChaves {
+  itens: HistoricoChave[];
+  origem: 'api' | 'cache' | 'erro';
+  erroMensagem?: string;
+}
+
+function resolverOperadorRecepcao(operador?: string | null): string | null {
+  if (typeof operador === 'string' && operador.trim() !== '') {
+    return operador.trim();
+  }
+  const sessao = getSessao();
+  return sessao?.nome?.trim() ? sessao.nome.trim() : null;
+}
+
+function normalizarObservacao(observacao?: string | null): string | null {
+  if (typeof observacao !== 'string') return null;
+  const limpo = observacao.trim();
+  return limpo !== '' ? limpo : null;
+}
+
+function ordenarHistoricoChaves(lista: HistoricoChave[]): HistoricoChave[] {
+  return [...lista].sort((a, b) => {
+    const tA = Date.parse(a.dataHora || '');
+    const tB = Date.parse(b.dataHora || '');
+    if (Number.isFinite(tA) && Number.isFinite(tB) && tB !== tA) {
+      return tB - tA;
+    }
+    return Number(b.id || 0) - Number(a.id || 0);
+  });
+}
+
+function atualizarChaveNoCacheLocal(chave: Chave): Chave {
+  const idx = CACHE.chaves.findIndex((c) => String(c.id) === String(chave.id));
+  if (idx >= 0) {
+    CACHE.chaves[idx] = { ...CACHE.chaves[idx], ...chave };
+  } else {
+    CACHE.chaves.push(chave);
+  }
+  sv(K.chaves, CACHE.chaves);
+  return idx >= 0 ? { ...CACHE.chaves[idx] } : { ...chave };
+}
+
+function registrarHistoricoChaveLocal(params: {
+  chave: Chave;
+  acao: AcaoHistoricoChave;
+  statusAnterior: string;
+  statusNovo: string;
+  instrutorId: number | null;
+  operadorRecepcao: string | null;
+  observacao: string | null;
+}): HistoricoChave {
+  const sala = getSalaById(params.chave.salaId);
+  const instrutor = params.instrutorId ? getUserById(params.instrutorId) : null;
+  const registro: HistoricoChave = {
+    id: nextId(CACHE.historicoChaves),
+    chaveId: Number(params.chave.id),
+    chaveCodigo: params.chave.codigo || '',
+    salaId: params.chave.salaId ?? null,
+    salaNome: sala ? sala.nome : null,
+    unidadeId: params.chave.unidadeId ?? unidadePadrao(),
+    acao: params.acao,
+    statusAnterior: params.statusAnterior,
+    statusNovo: params.statusNovo,
+    instrutorId: params.instrutorId,
+    instrutorNome: instrutor ? instrutor.nome : null,
+    operadorRecepcao: params.operadorRecepcao,
+    observacao: params.observacao,
+    dataHora: new Date().toISOString(),
+  };
+  CACHE.historicoChaves = ordenarHistoricoChaves([registro, ...CACHE.historicoChaves]);
+  sv(K.historicoChaves, CACHE.historicoChaves);
+  return registro;
+}
+
+/** Le o historico de chaves armazenado localmente (cache offline). */
+export function getHistoricoChavesLocal(filtros?: FiltrosHistoricoChave): HistoricoChave[] {
+  let lista = [...CACHE.historicoChaves];
+  if (filtros?.unidadeId !== undefined && filtros.unidadeId !== null) {
+    lista = lista.filter((h) => mesmaUnidade(h.unidadeId, filtros.unidadeId));
+  }
+  if (filtros?.chaveId !== undefined && filtros.chaveId !== null) {
+    lista = lista.filter((h) => String(h.chaveId) === String(filtros.chaveId));
+  }
+  return ordenarHistoricoChaves(lista);
+}
+
+/**
+ * Busca o historico de movimentacoes de chaves usando `GET /api/chaves/historico`
+ * como fonte principal, mantendo cache local atualizado para fallback offline.
+ */
+export async function buscarHistoricoChavesAsync(
+  filtros?: FiltrosHistoricoChave,
+): Promise<ResultadoHistoricoChaves> {
+  try {
+    const remoto = await listarHistoricoChaves(filtros);
+    const itens = Array.isArray(remoto) ? ordenarHistoricoChaves(remoto) : [];
+
+    if (!filtros?.chaveId) {
+      if (filtros?.unidadeId !== undefined && filtros.unidadeId !== null) {
+        const outrasUnidades = CACHE.historicoChaves.filter(
+          (h) => !mesmaUnidade(h.unidadeId, filtros.unidadeId),
+        );
+        CACHE.historicoChaves = ordenarHistoricoChaves([...itens, ...outrasUnidades]);
+      } else {
+        CACHE.historicoChaves = itens;
+      }
+      sv(K.historicoChaves, CACHE.historicoChaves);
+    }
+
+    return { itens, origem: 'api' };
+  } catch (err: unknown) {
+    const erroMensagem =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Não foi possível carregar o histórico de chaves.';
+
+    const podeUsarCache =
+      !(err instanceof ErroApi) || (err.status === 404 && EH_MODO_MOCK);
+
+    if (podeUsarCache) {
+      const local = getHistoricoChavesLocal(filtros);
+      if (local.length > 0) {
+        return { itens: local, origem: 'cache', erroMensagem };
+      }
+    }
+
+    return { itens: [], origem: 'erro', erroMensagem };
+  }
+}
+
+/** Registra a retirada de uma chave por um instrutor (somente cache local). */
 export function retirarChave(id: number | string, instrutorId: number | string): Chave | null {
   return updChave(id, {
     status: 'pega',
@@ -773,24 +947,115 @@ export function retirarChave(id: number | string, instrutorId: number | string):
   });
 }
 
-export async function retirarChaveAsync(id: number | string, instrutorId: number | string): Promise<Chave | null> {
-  return retirarChave(id, instrutorId);
+/**
+ * Registra a retirada de uma chave chamando `POST /api/chaves/{id}/retirada`
+ * com `instrutorId`, `operadorRecepcao` e `observacao`, com fallback offline seguro.
+ */
+export async function retirarChaveAsync(
+  id: number | string,
+  instrutorId: number | string,
+  opcoes?: OpcoesMovimentacaoChave,
+): Promise<Chave | null> {
+  const chaveId = Number(id);
+  const instId = Number(instrutorId);
+  const operadorRecepcao = resolverOperadorRecepcao(opcoes?.operadorRecepcao);
+  const observacao = normalizarObservacao(opcoes?.observacao);
+  const chaveAntes = getChaveById(chaveId);
+  const statusAnterior = chaveAntes?.status ? String(chaveAntes.status) : 'disponivel';
+
+  try {
+    const atualizada = await registrarRetiradaChaveApi(chaveId, {
+      instrutorId: instId,
+      operadorRecepcao,
+      observacao,
+    });
+    if (atualizada && typeof atualizada.id === 'number') {
+      return atualizarChaveNoCacheLocal(atualizada);
+    }
+    if (chaveAntes) {
+      return atualizarChaveNoCacheLocal({
+        ...chaveAntes,
+        status: 'pega',
+        instrutorId: instId,
+        pegaEm: new Date().toISOString(),
+      });
+    }
+    return null;
+  } catch (err: unknown) {
+    if (err instanceof ErroApi && !(err.status === 404 && EH_MODO_MOCK)) {
+      throw err;
+    }
+    const local = retirarChave(chaveId, instId);
+    if (local) {
+      registrarHistoricoChaveLocal({
+        chave: local,
+        acao: 'RETIRADA',
+        statusAnterior,
+        statusNovo: 'pega',
+        instrutorId: instId,
+        operadorRecepcao,
+        observacao,
+      });
+    }
+    return local;
+  }
 }
 
-/**
- * Registra a devolucao de uma chave.
- *
- * ATENCAO — pendencia conhecida (documentada em
- * `docs/RELATORIO_REFATORACAO.md`): o legado APAGA `instrutorId` e `pegaEm`,
- * pagando o custo de nao manter historico de movimentacoes. O comportamento
- * foi mantido deliberadamente para nao alterar regra de negocio nesta tarefa.
- */
+/** Registra a devolucao de uma chave (somente cache local). */
 export function devolverChaveApi(id: number | string): Chave | null {
   return updChave(id, { status: 'disponivel', instrutorId: null, pegaEm: null });
 }
 
-export async function devolverChaveAsync(id: number | string): Promise<Chave | null> {
-  return devolverChaveApi(id);
+/**
+ * Registra a devolucao de uma chave chamando `POST /api/chaves/{id}/devolucao`
+ * com `operadorRecepcao` e `observacao`, com fallback offline seguro.
+ */
+export async function devolverChaveAsync(
+  id: number | string,
+  opcoes?: OpcoesMovimentacaoChave,
+): Promise<Chave | null> {
+  const chaveId = Number(id);
+  const operadorRecepcao = resolverOperadorRecepcao(opcoes?.operadorRecepcao);
+  const observacao = normalizarObservacao(opcoes?.observacao);
+  const chaveAntes = getChaveById(chaveId);
+  const statusAnterior = chaveAntes?.status ? String(chaveAntes.status) : 'pega';
+  const instrutorAnteriorId = chaveAntes?.instrutorId ?? null;
+
+  try {
+    const atualizada = await registrarDevolucaoChaveApi(chaveId, {
+      operadorRecepcao,
+      observacao,
+    });
+    if (atualizada && typeof atualizada.id === 'number') {
+      return atualizarChaveNoCacheLocal(atualizada);
+    }
+    if (chaveAntes) {
+      return atualizarChaveNoCacheLocal({
+        ...chaveAntes,
+        status: 'disponivel',
+        instrutorId: null,
+        pegaEm: null,
+      });
+    }
+    return null;
+  } catch (err: unknown) {
+    if (err instanceof ErroApi && !(err.status === 404 && EH_MODO_MOCK)) {
+      throw err;
+    }
+    const local = devolverChaveApi(chaveId);
+    if (local) {
+      registrarHistoricoChaveLocal({
+        chave: local,
+        acao: 'DEVOLUCAO',
+        statusAnterior,
+        statusNovo: 'disponivel',
+        instrutorId: instrutorAnteriorId,
+        operadorRecepcao,
+        observacao,
+      });
+    }
+    return local;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -937,7 +1202,11 @@ export async function loadAllData(force = false): Promise<CacheDados> {
     CACHE.loaded = true;
   }
 
-  await sincronizarServidor();
+  if (force) {
+    await sincronizarServidor();
+  } else {
+    void sincronizarServidor();
+  }
 
   return CACHE;
 }

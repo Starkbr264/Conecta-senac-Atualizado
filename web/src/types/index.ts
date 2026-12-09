@@ -71,6 +71,9 @@ export type StatusReserva = 'ATIVA' | 'CANCELADA';
  */
 export type StatusChave = 'disponivel' | 'pega';
 
+/** Acao registrada no historico de movimentacao de chaves. */
+export type AcaoHistoricoChave = 'RETIRADA' | 'DEVOLUCAO';
+
 /**
  * `solicitacoes.status`.
  * Java: enum `StatusSolicitacao { PENDENTE, APROVADA, RECUSADA }`
@@ -248,6 +251,24 @@ export interface Chave {
   unidadeId: number;
 }
 
+/** Historico de atribuicao (retirada/devolucao) de chaves. */
+export interface HistoricoChave {
+  id: number;
+  chaveId: number;
+  chaveCodigo: string;
+  salaId: number | null;
+  salaNome: string | null;
+  unidadeId: number | null;
+  acao: AcaoHistoricoChave;
+  statusAnterior: string;
+  statusNovo: string;
+  instrutorId: number | null;
+  instrutorNome: string | null;
+  operadorRecepcao: string | null;
+  observacao: string | null;
+  dataHora: string; // ISO-8601
+}
+
 /**
  * Tabela `notificacoes`.
  * Java: `paraPerfil` e `String` (NAO o enum `Perfil`) e **nao existe**
@@ -404,6 +425,19 @@ export interface SolicitacaoRequest {
 export interface RespostaSolicitacaoRequest {
   decisao: DecisaoSolicitacao | string;
   resposta?: string | null;
+}
+
+/** Corpo de `POST /api/chaves/{id}/retirada`. */
+export interface RetiradaChaveRequest {
+  instrutorId: number;
+  operadorRecepcao?: string | null;
+  observacao?: string | null;
+}
+
+/** Corpo opcional de `POST /api/chaves/{id}/devolucao`. */
+export interface DevolucaoChaveRequest {
+  operadorRecepcao?: string | null;
+  observacao?: string | null;
 }
 
 /**

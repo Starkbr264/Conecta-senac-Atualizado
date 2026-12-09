@@ -16,6 +16,7 @@
 import {
   addChave,
   addNotifAsync,
+  buscarHistoricoChavesAsync,
   countNaoLidas,
   delChave,
   devolverChaveAsync,
@@ -38,6 +39,7 @@ import {
   type NovaChave,
   type OverrideSala,
 } from '../../core/storage';
+import { ErroApi } from '../../core/api';
 import { calcStatus, esc, fmtData, fmtDateTime, hojeISO } from '../../core/format';
 import { modalAbrir, modalFechar, toast } from '../../core/ui';
 import { getSessao } from '../../core/theme';
@@ -50,7 +52,15 @@ import {
 } from '../../core/filters';
 import { byId, tryById } from '../../core/dom';
 import { rdCalendario } from '../calendario/calendario';
-import type { Chave, DiaSemana, Sala, Sessao, Turno } from '../../types';
+import type {
+  AcaoHistoricoChave,
+  Chave,
+  DiaSemana,
+  HistoricoChave,
+  Sala,
+  Sessao,
+  Turno,
+} from '../../types';
 
 let sess: Sessao | null = null;
 
@@ -61,12 +71,18 @@ export async function initRecepcao(): Promise<void> {
   sess = getSessao();
   initSidebar();
   initLogo();
+  initFiltrosHistoricoChaves();
   ir('mapa');
   atualizarBadge();
 }
 
 function uid(): number | null {
   return sess ? sess.unidadeId : null;
+}
+
+function operadorLogado(): string | null {
+  const atual = sess ?? getSessao();
+  return atual?.nome?.trim() ? atual.nome.trim() : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -76,6 +92,10 @@ function uid(): number | null {
 const META: Record<string, { t: string; s: string }> = {
   mapa: { t: 'Mapa de Salas', s: 'Visualizar ocupação e guiar instrutores' },
   chaves: { t: 'Chaves', s: 'Criar e controlar chaves das salas' },
+  'historico-chaves': {
+    t: 'Histórico de Atribuição de Chaves',
+    s: 'Acompanhe retiradas e devoluções registradas pela recepção',
+  },
   notifs: { t: 'Notificações', s: 'Avisos recebidos' },
   calendario: {
     t: 'Calendário de Reservas',
@@ -104,6 +124,7 @@ export function ir(aba: string): void {
 
   if (aba === 'mapa') rdMapa();
   if (aba === 'chaves') rdChaves();
+  if (aba === 'historico-chaves') void rdHistoricoChaves();
   if (aba === 'notifs') rdNotifs();
   if (aba === 'calendario') rdCalendario();
 }
@@ -644,13 +665,38 @@ function buildChaveCard(chave: Chave): string {
   );
 }
 
-/** Devolve a chave a recepcao e notifica o responsavel anterior. */
-export async function liberarChaveRapido(chaveId: number): Promise<void> {
+/** Abre o modal leve de devolucao rapida (permite informar observacao opcional). */
+export function liberarChaveRapido(chaveId: number): void {
+  const c = getChaveById(chaveId);
+  if (!c) {
+    toast('Chave não encontrada.', 'erro');
+    return;
+  }
+  const sala = getSalaById(c.salaId);
+  const resp = c.instrutorId ? getUserById(c.instrutorId) : null;
+
+  byId<HTMLInputElement>('mDChaveId').value = String(chaveId);
+  byId<HTMLInputElement>('mDChaveResumo').value =
+    (sala ? sala.nome : '—') + ' — ' + (c.codigo || 'Chave');
+  byId<HTMLInputElement>('mDResponsavel').value = resp ? resp.nome : '—';
+  const obsEl = tryById<HTMLTextAreaElement>('mDObservacao');
+  if (obsEl !== null) obsEl.value = '';
+
+  modalAbrir('modalDevolver');
+}
+
+/** Confirma a devolucao rapida da chave com observacao opcional e recarrega o historico. */
+export async function confirmarDevolucaoRapida(): Promise<void> {
+  const chaveId = parseInt(byId<HTMLInputElement>('mDChaveId').value, 10);
   const c = getChaveById(chaveId);
   const respId = c ? c.instrutorId : null;
-  if (!confirm('Registrar chave como devolvida à recepção?')) return;
+  const observacao = tryById<HTMLTextAreaElement>('mDObservacao')?.value.trim() || null;
+
   try {
-    await devolverChaveAsync(chaveId);
+    await devolverChaveAsync(chaveId, {
+      operadorRecepcao: operadorLogado(),
+      observacao,
+    });
     if (respId) {
       const resp = getUserById(respId);
       const sala = getSalaById(c ? c.salaId : null);
@@ -667,10 +713,13 @@ export async function liberarChaveRapido(chaveId: number): Promise<void> {
       });
     }
     toast('Chave registrada como devolvida!', 'ok');
-  } catch {
-    toast('Erro ao devolver chave.', 'erro');
+    modalFechar('modalDevolver');
+    rdChaves();
+    void rdHistoricoChaves({ silencioso: true });
+  } catch (err: unknown) {
+    const msg = err instanceof ErroApi ? err.message : 'Erro ao devolver chave.';
+    toast(msg, 'erro');
   }
-  rdChaves();
 }
 
 /** Abre o modal de criacao/edicao de chave. */
@@ -770,6 +819,9 @@ export function abrirAtribuir(chaveId: number): void {
   const btnDev = tryById<HTMLButtonElement>('mABtnDevolver');
   if (btnDev !== null) btnDev.style.display = pega ? '' : 'none';
 
+  const obsEl = tryById<HTMLTextAreaElement>('mAObservacao');
+  if (obsEl !== null) obsEl.value = '';
+
   modalAbrir('modalAtribuir');
 }
 
@@ -777,6 +829,7 @@ export function abrirAtribuir(chaveId: number): void {
 export async function confirmarAtribuir(): Promise<void> {
   const chaveId = parseInt(byId<HTMLInputElement>('mAChaveId').value, 10);
   const respId = parseInt(byId<HTMLSelectElement>('mAInstrutorSel').value, 10);
+  const observacao = tryById<HTMLTextAreaElement>('mAObservacao')?.value.trim() || null;
   if (!respId) {
     toast('Selecione o responsável.', 'aviso');
     return;
@@ -786,7 +839,10 @@ export async function confirmarAtribuir(): Promise<void> {
   const resp = getUserById(respId);
   const perfil = resp ? resp.perfil || 'instrutor' : 'instrutor';
   try {
-    await retirarChaveAsync(chaveId, respId);
+    await retirarChaveAsync(chaveId, respId, {
+      operadorRecepcao: operadorLogado(),
+      observacao,
+    });
     await addNotifAsync({
       para: perfil,
       paraId: respId,
@@ -798,20 +854,26 @@ export async function confirmarAtribuir(): Promise<void> {
         ' foi registrada em seu nome pela recepção. Lembre-se de devolvê-la ao sair.',
     });
     toast('Chave atribuída a ' + (resp ? resp.nome : 'responsável') + '!', 'ok');
-  } catch {
-    toast('Erro ao atribuir chave.', 'erro');
+    modalFechar('modalAtribuir');
+    rdChaves();
+    void rdHistoricoChaves({ silencioso: true });
+  } catch (err: unknown) {
+    const msg = err instanceof ErroApi ? err.message : 'Erro ao atribuir chave.';
+    toast(msg, 'erro');
   }
-  modalFechar('modalAtribuir');
-  rdChaves();
 }
 
 /** Devolve a chave aberta no modal e notifica o responsavel. */
 export async function devolverChaveRec(): Promise<void> {
   const chaveId = parseInt(byId<HTMLInputElement>('mAChaveId').value, 10);
+  const observacao = tryById<HTMLTextAreaElement>('mAObservacao')?.value.trim() || null;
   const c = getChaveById(chaveId);
   const respId = c ? c.instrutorId : null;
   try {
-    await devolverChaveAsync(chaveId);
+    await devolverChaveAsync(chaveId, {
+      operadorRecepcao: operadorLogado(),
+      observacao,
+    });
     if (respId) {
       const resp = getUserById(respId);
       const perfil = resp ? resp.perfil || 'instrutor' : 'instrutor';
@@ -828,11 +890,269 @@ export async function devolverChaveRec(): Promise<void> {
       });
     }
     toast('Chave registrada como devolvida!', 'ok');
-  } catch {
-    toast('Erro ao devolver chave.', 'erro');
+    modalFechar('modalAtribuir');
+    rdChaves();
+    void rdHistoricoChaves({ silencioso: true });
+  } catch (err: unknown) {
+    const msg = err instanceof ErroApi ? err.message : 'Erro ao devolver chave.';
+    toast(msg, 'erro');
   }
-  modalFechar('modalAtribuir');
-  rdChaves();
+}
+
+// ---------------------------------------------------------------------------
+// Historico de atribuicao de chaves
+// ---------------------------------------------------------------------------
+
+type FiltroAcaoHistorico = '' | AcaoHistoricoChave;
+
+let historicoChavesLista: HistoricoChave[] = [];
+let historicoCarregando = false;
+let historicoErro: string | null = null;
+let historicoAvisoOffline: string | null = null;
+let historicoFiltroTexto = '';
+let historicoFiltroAcao: FiltroAcaoHistorico = '';
+let historicoReqSeq = 0;
+let filtrosHistoricoInstalados = false;
+
+/** Instala listeners tipados nos filtros do historico de chaves (idempotente). */
+function initFiltrosHistoricoChaves(): void {
+  if (filtrosHistoricoInstalados) return;
+  filtrosHistoricoInstalados = true;
+
+  const buscaEl = tryById<HTMLInputElement>('histChavesBusca');
+  const limparEl = tryById<HTMLButtonElement>('btnLimparHistChaves');
+
+  if (buscaEl !== null) {
+    buscaEl.addEventListener('input', () => {
+      historicoFiltroTexto = buscaEl.value;
+      if (limparEl !== null) {
+        limparEl.style.display = buscaEl.value.trim() ? '' : 'none';
+      }
+      renderHistoricoChaves();
+    });
+  }
+
+  if (limparEl !== null) {
+    limparEl.addEventListener('click', () => {
+      historicoFiltroTexto = '';
+      if (buscaEl !== null) {
+        buscaEl.value = '';
+        buscaEl.focus();
+      }
+      limparEl.style.display = 'none';
+      renderHistoricoChaves();
+    });
+  }
+
+  const sec = tryById('pg-historico-chaves');
+  if (sec !== null) {
+    const botoesAcao = sec.querySelectorAll<HTMLButtonElement>('[data-hist-acao]');
+    botoesAcao.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const valor = btn.dataset['histAcao'] ?? '';
+        historicoFiltroAcao =
+          valor === 'RETIRADA' || valor === 'DEVOLUCAO' ? valor : '';
+
+        botoesAcao.forEach((outro) => {
+          const ativo = outro === btn;
+          outro.classList.toggle('ativo', ativo);
+          outro.setAttribute('aria-pressed', String(ativo));
+        });
+
+        renderHistoricoChaves();
+      });
+    });
+  }
+}
+
+/** Busca o historico de chaves na API (com fallback seguro) e re-renderiza a tabela. */
+export async function rdHistoricoChaves(opcoes?: { silencioso?: boolean }): Promise<void> {
+  const seq = ++historicoReqSeq;
+  const silencioso = Boolean(opcoes?.silencioso);
+
+  if (!silencioso) {
+    historicoCarregando = true;
+    historicoErro = null;
+    renderHistoricoChaves();
+  }
+
+  const resultado = await buscarHistoricoChavesAsync({ unidadeId: uid() });
+  if (seq !== historicoReqSeq) return;
+
+  historicoCarregando = false;
+
+  if (resultado.origem === 'erro') {
+    historicoErro =
+      resultado.erroMensagem || 'Não foi possível carregar o histórico de chaves.';
+    historicoAvisoOffline = null;
+    historicoChavesLista = [];
+  } else {
+    historicoErro = null;
+    historicoChavesLista = resultado.itens;
+    historicoAvisoOffline =
+      resultado.origem === 'cache'
+        ? 'Sem conexão com o servidor. Exibindo registros salvos localmente.'
+        : null;
+  }
+
+  renderHistoricoChaves();
+}
+
+function normalizarTextoBusca(valor: string | null | undefined): string {
+  return (valor ?? '').toLowerCase();
+}
+
+function filtrarHistoricoChaves(lista: HistoricoChave[]): HistoricoChave[] {
+  const termo = historicoFiltroTexto.trim().toLowerCase();
+
+  return lista.filter((item) => {
+    if (historicoFiltroAcao && item.acao !== historicoFiltroAcao) {
+      return false;
+    }
+    if (!termo) return true;
+
+    return (
+      normalizarTextoBusca(item.chaveCodigo).includes(termo) ||
+      normalizarTextoBusca(item.salaNome).includes(termo) ||
+      normalizarTextoBusca(item.instrutorNome).includes(termo) ||
+      normalizarTextoBusca(item.operadorRecepcao).includes(termo) ||
+      normalizarTextoBusca(item.observacao).includes(termo)
+    );
+  });
+}
+
+function renderBadgeAcaoHistorico(acao: AcaoHistoricoChave): string {
+  if (acao === 'RETIRADA') {
+    return (
+      '<span class="hist-acao-badge retirada">' +
+      '<i class="ph ph-key"></i> Retirada' +
+      '</span>'
+    );
+  }
+  return (
+    '<span class="hist-acao-badge devolucao">' +
+    '<i class="ph ph-check-circle"></i> Devolução' +
+    '</span>'
+  );
+}
+
+function renderHistoricoChaves(): void {
+  const cont = tryById('historicoChavesLista');
+  if (cont === null) return;
+
+  const avisoEl = tryById('histChavesAviso');
+  if (avisoEl !== null) {
+    if (historicoAvisoOffline) {
+      avisoEl.innerHTML =
+        '<i class="ph ph-info"></i> <span>' + esc(historicoAvisoOffline) + '</span>';
+      avisoEl.style.display = 'flex';
+    } else {
+      avisoEl.textContent = '';
+      avisoEl.style.display = 'none';
+    }
+  }
+
+  if (historicoCarregando) {
+    setText('countHistChaves', 'Carregando…');
+    cont.innerHTML =
+      '<div class="hist-estado hist-estado-loading" role="status" aria-live="polite">' +
+      '<span class="hist-spinner" aria-hidden="true"></span>' +
+      '<div class="hist-estado-titulo">Carregando histórico de chaves…</div>' +
+      '</div>';
+    return;
+  }
+
+  if (historicoErro) {
+    setText('countHistChaves', 'Erro');
+    cont.innerHTML =
+      '<div class="hist-estado hist-estado-erro" role="alert">' +
+      '<div class="hist-estado-icone"><i class="ph ph-warning-circle"></i></div>' +
+      '<div class="hist-estado-titulo">Não foi possível carregar o histórico</div>' +
+      '<p class="hist-estado-desc">' +
+      esc(historicoErro) +
+      '</p>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-action="recarregarHistoricoChaves">' +
+      '<i class="ph ph-arrows-clockwise"></i> Tentar novamente' +
+      '</button>' +
+      '</div>';
+    return;
+  }
+
+  const filtrados = filtrarHistoricoChaves(historicoChavesLista);
+  setText('countHistChaves', `${filtrados.length} registro(s)`);
+
+  if (!filtrados.length) {
+    const temFiltro = Boolean(historicoFiltroTexto.trim() || historicoFiltroAcao);
+    cont.innerHTML =
+      '<div class="hist-estado hist-estado-vazio">' +
+      '<div class="hist-estado-icone"><i class="ph ph-clipboard-text"></i></div>' +
+      '<div class="hist-estado-titulo">Nenhum registro encontrado</div>' +
+      '<p class="hist-estado-desc">' +
+      (temFiltro
+        ? 'Nenhum registro corresponde aos filtros aplicados.'
+        : 'As retiradas e devoluções de chaves aparecerão aqui automaticamente.') +
+      '</p>' +
+      '</div>';
+    return;
+  }
+
+  const linhas = filtrados
+    .map((item) => {
+      const dataFmt = fmtDateTime(item.dataHora);
+      const chaveCod = item.chaveCodigo || '—';
+      const salaNome = item.salaNome || 'Sala não informada';
+      const instrutor = item.instrutorNome || '—';
+      const operador = item.operadorRecepcao || '—';
+      const obs = item.observacao || '—';
+
+      return (
+        '<tr>' +
+        '<td class="mono hist-col-data">' +
+        esc(dataFmt) +
+        '</td>' +
+        '<td>' +
+        '<div class="hist-chave-cod">' +
+        esc(chaveCod) +
+        '</div>' +
+        '<div class="hist-sala-sub">' +
+        esc(salaNome) +
+        '</div>' +
+        '</td>' +
+        '<td>' +
+        renderBadgeAcaoHistorico(item.acao) +
+        '</td>' +
+        '<td>' +
+        esc(instrutor) +
+        '</td>' +
+        '<td>' +
+        esc(operador) +
+        '</td>' +
+        '<td class="hist-col-obs">' +
+        '<span class="hist-obs-texto">' +
+        esc(obs) +
+        '</span>' +
+        '</td>' +
+        '</tr>'
+      );
+    })
+    .join('');
+
+  cont.innerHTML =
+    '<div class="tw">' +
+    '<table class="tbl tbl-hist-chaves">' +
+    '<thead><tr>' +
+    '<th>Data/Hora</th>' +
+    '<th>Chave / Sala</th>' +
+    '<th>Ação</th>' +
+    '<th>Instrutor</th>' +
+    '<th>Recepcionista</th>' +
+    '<th>Observação</th>' +
+    '</tr></thead>' +
+    '<tbody>' +
+    linhas +
+    '</tbody>' +
+    '</table>' +
+    '</div>';
 }
 
 // ---------------------------------------------------------------------------

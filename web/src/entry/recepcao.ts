@@ -20,14 +20,17 @@ registrarAcoes({
   abrirChave: ({ num }) => recepcao.abrirChave(num ?? 0),
   salvarChave: () => void recepcao.salvarChave(),
   excluirChave: ({ num }) => recepcao.excluirChave(num ?? 0),
-  liberarChaveRapido: ({ num }) => void recepcao.liberarChaveRapido(num ?? 0),
+  liberarChaveRapido: ({ num }) => recepcao.liberarChaveRapido(num ?? 0),
   abrirAtribuir: ({ num }) => recepcao.abrirAtribuir(num ?? 0),
   confirmarAtribuir: () => void recepcao.confirmarAtribuir(),
   devolverChaveRec: () => void recepcao.devolverChaveRec(),
+  confirmarDevolucaoRapida: () => void recepcao.confirmarDevolucaoRapida(),
+  recarregarHistoricoChaves: () => void recepcao.rdHistoricoChaves(),
 
   // --- Alvos dos botoes `data-action="atualizarSecao"` ---
   rdMapa: recepcao.rdMapa,
   rdChaves: recepcao.rdChaves,
+  rdHistoricoChaves: () => recepcao.rdHistoricoChaves(),
   rdNotifs: recepcao.rdNotifs,
 });
 

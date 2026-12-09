@@ -23,6 +23,7 @@
       <button class="sb-btn" id="nav-mapa"   data-action="ir" data-arg="mapa">   <span class="ic"><i class="ph ph-map-trifold"></i></span>Mapa de Salas</button>
       <button class="sb-btn" id="nav-calendario" data-action="ir" data-arg="calendario"><span class="ic"><i class="ph ph-calendar"></i></span>Calendário</button>
       <button class="sb-btn" id="nav-chaves" data-action="ir" data-arg="chaves"> <span class="ic"><i class="ph ph-key"></i></span>Chaves</button>
+      <button class="sb-btn" id="nav-historico-chaves" data-action="ir" data-arg="historico-chaves"> <span class="ic"><i class="ph ph-clock"></i></span>Histórico de Chaves</button>
       <button class="sb-btn" id="nav-notifs" data-action="ir" data-arg="notifs"> <span class="ic"><i class="ph ph-bell"></i></span>Notificações
         <span class="sb-notif" id="badgeNotif" style="display:none">0</span></button>
     </nav>
@@ -86,14 +87,53 @@
       <div class="card">
         <div class="card-head">
           <div class="card-title">Gestão de Chaves <span class="count-badge" id="countChavRec"></span></div>
-          <div style="display:flex;gap:8px;align-items:center">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="ir" data-arg="historico-chaves"><i class="ph ph-clock"></i> Histórico</button>
             <button type="button" class="btn-refresh" data-action="atualizarSecao" data-arg="rdChaves"><i class="ph ph-arrows-clockwise"></i> Atualizar</button>
-            <button class="btn btn-primary" data-action="abrirChave" data-arg="0"><i class="ph ph-plus"></i> Nova Chave</button>
+            <button type="button" class="btn btn-primary" data-action="abrirChave" data-arg="0"><i class="ph ph-plus"></i> Nova Chave</button>
           </div>
         </div>
         <p class="txt2" style="margin-bottom:14px">Crie as chaves, veja com quem está cada uma e atribua a instrutores ou coordenadores.</p>
         <div id="searchChavRec"></div>
         <div id="listaChaves"></div>
+      </div>
+    </div>
+
+    <div class="pg" id="pg-historico-chaves">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Histórico de Atribuição de Chaves <span class="count-badge" id="countHistChaves"></span></div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="ir" data-arg="chaves"><i class="ph ph-key"></i> Gestão de Chaves</button>
+            <button type="button" class="btn-refresh" data-action="atualizarSecao" data-arg="rdHistoricoChaves"><i class="ph ph-arrows-clockwise"></i> Atualizar</button>
+          </div>
+        </div>
+        <p class="txt2" style="margin-bottom:14px">Acompanhe o registro completo de retiradas e devoluções de chaves realizadas pela recepção.</p>
+
+        <div class="hist-chaves-toolbar">
+          <div class="search-bar hist-busca-bar">
+            <span class="search-icon"><i class="ph ph-magnifying-glass"></i></span>
+            <input
+              type="text"
+              id="histChavesBusca"
+              class="search-input"
+              placeholder="Buscar por chave, sala, instrutor, recepcionista ou observação…"
+              autocomplete="off"
+              aria-label="Filtrar histórico por texto"
+            >
+            <button type="button" class="search-clear" id="btnLimparHistChaves" title="Limpar busca" aria-label="Limpar busca" style="display:none">
+              <i class="ph ph-x"></i>
+            </button>
+          </div>
+          <div class="hist-filtro-grupo" role="group" aria-label="Filtrar por tipo de ação">
+            <button type="button" class="hist-filtro-btn ativo" data-hist-acao="" aria-pressed="true">Todas</button>
+            <button type="button" class="hist-filtro-btn" data-hist-acao="RETIRADA" aria-pressed="false"><i class="ph ph-key"></i> Retiradas</button>
+            <button type="button" class="hist-filtro-btn" data-hist-acao="DEVOLUCAO" aria-pressed="false"><i class="ph ph-check-circle"></i> Devoluções</button>
+          </div>
+        </div>
+
+        <div id="histChavesAviso" class="hist-aviso" role="status" style="display:none"></div>
+        <div id="historicoChavesLista"></div>
       </div>
     </div>
 
@@ -179,14 +219,46 @@
         <input type="text" id="mAChaveNome" readonly style="background:var(--surface2);color:var(--text2)">
       </div>
       <div class="ff">
-        <label>Responsável *</label>
+        <label for="mAInstrutorSel">Responsável *</label>
         <select id="mAInstrutorSel"><option value="">— Selecione o responsável —</option></select>
+      </div>
+      <div class="ff">
+        <label for="mAObservacao">Observação (opcional)</label>
+        <textarea id="mAObservacao" rows="2" maxlength="300" placeholder="Ex.: Entregue com controle do ar-condicionado ou observação da devolução…"></textarea>
       </div>
     </div>
     <div class="modal-foot">
-      <button class="btn btn-ghost" data-action="modalFechar" data-arg="modalAtribuir"><i class="ph ph-x"></i> Cancelar</button>
-      <button class="btn btn-warning btn-sm" id="mABtnDevolver" data-action="devolverChaveRec" style="display:none"><i class="ph ph-key"></i> Liberar (devolvida à recepção)</button>
-      <button class="btn btn-primary" data-action="confirmarAtribuir"><i class="ph ph-check"></i> Atribuir</button>
+      <button type="button" class="btn btn-ghost" data-action="modalFechar" data-arg="modalAtribuir"><i class="ph ph-x"></i> Cancelar</button>
+      <button type="button" class="btn btn-warning btn-sm" id="mABtnDevolver" data-action="devolverChaveRec" style="display:none"><i class="ph ph-key"></i> Liberar (devolvida à recepção)</button>
+      <button type="button" class="btn btn-primary" data-action="confirmarAtribuir"><i class="ph ph-check"></i> Atribuir</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="modalDevolver" style="display:none">
+  <div class="modal-box">
+    <div class="modal-title">
+      <span>Registrar Devolução de Chave</span>
+      <button type="button" class="modal-close" data-action="modalFechar" data-arg="modalDevolver" title="Fechar"><i class="ph ph-x"></i></button>
+    </div>
+    <input type="hidden" id="mDChaveId">
+    <div class="fg">
+      <div class="ff">
+        <label for="mDChaveResumo">Chave</label>
+        <input type="text" id="mDChaveResumo" readonly style="background:var(--surface2);color:var(--text2)">
+      </div>
+      <div class="ff">
+        <label for="mDResponsavel">Responsável atual</label>
+        <input type="text" id="mDResponsavel" readonly style="background:var(--surface2);color:var(--text2)">
+      </div>
+      <div class="ff">
+        <label for="mDObservacao">Observação (opcional)</label>
+        <textarea id="mDObservacao" rows="2" maxlength="300" placeholder="Ex.: Chave conferida e devolvida sem pendências…"></textarea>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-ghost" data-action="modalFechar" data-arg="modalDevolver"><i class="ph ph-x"></i> Cancelar</button>
+      <button type="button" class="btn btn-success" data-action="confirmarDevolucaoRapida"><i class="ph ph-check"></i> Confirmar Devolução</button>
     </div>
   </div>
 </div>
