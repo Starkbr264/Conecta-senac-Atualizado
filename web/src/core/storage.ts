@@ -896,7 +896,9 @@ export function getNotifsPara(perfil: Perfil | string, unidadeId?: number | stri
   const pn = lowerPerfil(perfil);
 
   return CACHE.notificacoes.filter((n) => {
-    if (sess && n.paraId && String(n.paraId) === String(sess.id)) return true;
+    if (n.paraId != null) {
+      return sess != null && String(n.paraId) === String(sess.id);
+    }
 
     if (n.paraPerfil && lowerPerfil(n.paraPerfil) === pn) {
       return !n.unidadeId || !unidadeId || mesmaUnidade(n.unidadeId, unidadeId);
@@ -1409,7 +1411,13 @@ export function countNaoLidas(perfil: Perfil | string, unidadeId?: number | stri
 }
 
 export function marcarTodasLidas(perfil: Perfil | string, unidadeId?: number | string | null): void {
-  const alteradas = getNotifsPara(perfil, unidadeId);
+  const sess = getSessao();
+  // Somente pessoais do usuario atual podem ser sincronizadas como lidas.
+  // Coletivas continuam visiveis, mas o campo compartilhado nao e alterado
+  // por esta operacao; pessoais de terceiros sao ignoradas integralmente.
+  const alteradas = getNotifsPara(perfil, unidadeId).filter(
+    (n) => sess != null && n.paraId != null && String(n.paraId) === String(sess.id) && !n.lida,
+  );
   alteradas.forEach((n) => {
     n.lida = true;
   });

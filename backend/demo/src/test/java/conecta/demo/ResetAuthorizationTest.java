@@ -1,6 +1,10 @@
 package conecta.demo;
 
+import conecta.demo.model.Perfil;
+import conecta.demo.model.Usuario;
+import conecta.demo.repository.UsuarioRepository;
 import conecta.demo.security.JwtService;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -50,6 +54,9 @@ class ResetAuthorizationTest {
     @Autowired
     private conecta.demo.service.SeedService seed;
 
+    @Autowired
+    private UsuarioRepository usuarios;
+
     @org.junit.jupiter.api.BeforeEach
     void semearBancoDoTeste() {
         seed.semear();
@@ -93,6 +100,29 @@ class ResetAuthorizationTest {
         mockMvc.perform(post("/api/reset").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok").value(true));
+    }
+
+    @Test
+    @DisplayName("POST /api/reset com ADMIN temporario nao depende do UID apos o seed")
+    void resetAdminTemporarioExecutaERetornaDadosRecriados() throws Exception {
+        Usuario adminTemporario = new Usuario();
+        adminTemporario.setId(97140L);
+        adminTemporario.setNome("Admin temporario de reset");
+        adminTemporario.setEmail("admin.reset@edu.df.senac.br");
+        adminTemporario.setSenha("$2a$10$hash");
+        adminTemporario.setPerfil(Perfil.ADMIN);
+        adminTemporario.setUnidadeId(1001L);
+        usuarios.saveAndFlush(adminTemporario);
+
+        String token = jwt.gerar(97140L, "admin.reset@edu.df.senac.br", "ADMIN");
+        mockMvc.perform(post("/api/reset").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.banco.unidades.length()").value(Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.banco.usuarios.length()").value(Matchers.greaterThan(0)));
+
+        org.junit.jupiter.api.Assertions.assertTrue(usuarios.findById(97140L).isEmpty());
+        org.junit.jupiter.api.Assertions.assertTrue(usuarios.findById(1L).isPresent());
     }
 
     @Test

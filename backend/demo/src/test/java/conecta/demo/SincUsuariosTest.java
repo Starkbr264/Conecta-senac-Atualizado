@@ -1,6 +1,7 @@
 package conecta.demo;
 
 import conecta.demo.model.Usuario;
+import conecta.demo.model.Perfil;
 import conecta.demo.repository.UsuarioRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +38,17 @@ class SincUsuariosTest {
 
     @BeforeEach
     void autenticarAdminParaSincronizacao() {
+        Usuario admin = usuarios.findById(1L).orElseGet(Usuario::new);
+        boolean precisaSalvar = admin.getId() == null || admin.getPerfil() != Perfil.ADMIN;
+        admin.setId(1L);
+        admin.setNome("Administrador usuarios");
+        admin.setEmail("admin.usuarios@senac.test");
+        admin.setSenha("$2a$10$hash");
+        admin.setPerfil(Perfil.ADMIN);
+        admin.setUnidadeId(1001L);
+        if (precisaSalvar) {
+            usuarios.saveAndFlush(admin);
+        }
         var autenticacao = new TestingAuthenticationToken(
                 "admin@senac.test", "n/a", "ROLE_ADMIN");
         autenticacao.setDetails(java.util.Map.of("userId", 1L));

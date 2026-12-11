@@ -51,6 +51,17 @@ class SincBusinessRulesTest {
 
     @BeforeEach
     void autenticarAdminParaFluxosDeSincronizacao() {
+        Usuario admin = usuarios.findById(1L).orElseGet(Usuario::new);
+        boolean precisaSalvar = admin.getId() == null || admin.getPerfil() != Perfil.ADMIN;
+        admin.setId(1L);
+        admin.setNome("Administrador de teste");
+        admin.setEmail("admin@senac.test");
+        admin.setSenha("$2a$10$hash");
+        admin.setPerfil(Perfil.ADMIN);
+        admin.setUnidadeId(1001L);
+        if (precisaSalvar) {
+            usuarios.saveAndFlush(admin);
+        }
         var autenticacao = new TestingAuthenticationToken(
                 "admin@senac.test", "n/a", "ROLE_ADMIN");
         autenticacao.setDetails(java.util.Map.of("userId", 1L));
@@ -482,20 +493,21 @@ class SincBusinessRulesTest {
     }
 
     @Test
-    void sincRejeitaNotificacaoComUnidadeInexistente() throws Exception {
+    void sincBloqueiaCriacaoGenericaNotificacaoAntesDeValidarUnidadeInexistente() throws Exception {
+        // Gate de criacao generica bloqueia antes da validacao de dominio (unidade).
         mockMvc.perform(post("/api/sinc").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"criados\":{\"notificacoes\":[{\"id\":99113,\"tipo\":\"info\","
                                 + "\"titulo\":\"Aviso\",\"msg\":\"Mensagem\",\"unidadeId\":999999}]}}"))
-                .andExpect(status().isConflict());
+                .andExpect(status().isForbidden());
     }
 
     @Test
-    void sincRejeitaTimestampInvalidoComResposta400() throws Exception {
+    void sincBloqueiaCriacaoGenericaNotificacaoAntesDeValidarTimestamp() throws Exception {
+        // Criacao generica de notificacao e bloqueada antes da validacao de campos do item.
         mockMvc.perform(post("/api/sinc").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"criados\":{\"notificacoes\":[{\"id\":99114,\"tipo\":\"info\","
                                 + "\"titulo\":\"Aviso\",\"msg\":\"Mensagem\",\"criadaEm\":\"ontem\"}]}}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.campo").value("notificacoes.criadaEm"));
+                .andExpect(status().isForbidden());
     }
 
     @Test

@@ -31,19 +31,27 @@ public class SolicitacaoService {
     private final UnidadeRepository unidades;
     private final SolicitacaoTemporalService temporal;
     private final SolicitacaoExpiracaoService expiracao;
+    private final UsuarioAtual usuarioAtual;
 
     public SolicitacaoService(SolicitacaoRepository solicitacoes, SalaRepository salas, UsuarioRepository usuarios, ReservaService reservas, NotificacaoRepository notificacoes) {
         this(solicitacoes, salas, usuarios, reservas, notificacoes, null, null, null,
                 new SolicitacaoTemporalService(java.time.Clock.systemUTC(),
-                        java.time.ZoneId.of("America/Sao_Paulo"), java.util.Map.of()), null);
+                        java.time.ZoneId.of("America/Sao_Paulo"), java.util.Map.of()), null,
+                new UsuarioAtual(usuarios));
     }
 
     public SolicitacaoService(SolicitacaoRepository solicitacoes, SalaRepository salas, UsuarioRepository usuarios, ReservaService reservas, NotificacaoRepository notificacoes, IdAllocatorService ids, TurmaRepository turmas, UnidadeRepository unidades, SolicitacaoTemporalService temporal) {
-        this(solicitacoes, salas, usuarios, reservas, notificacoes, ids, turmas, unidades, temporal, null);
+        this(solicitacoes, salas, usuarios, reservas, notificacoes, ids, turmas, unidades, temporal, null,
+                new UsuarioAtual(usuarios));
+    }
+
+    public SolicitacaoService(SolicitacaoRepository solicitacoes, SalaRepository salas, UsuarioRepository usuarios, ReservaService reservas, NotificacaoRepository notificacoes, IdAllocatorService ids, TurmaRepository turmas, UnidadeRepository unidades, SolicitacaoTemporalService temporal, SolicitacaoExpiracaoService expiracao) {
+        this(solicitacoes, salas, usuarios, reservas, notificacoes, ids, turmas, unidades, temporal,
+                expiracao, new UsuarioAtual(usuarios));
     }
 
     @org.springframework.beans.factory.annotation.Autowired
-    public SolicitacaoService(SolicitacaoRepository solicitacoes, SalaRepository salas, UsuarioRepository usuarios, ReservaService reservas, NotificacaoRepository notificacoes, IdAllocatorService ids, TurmaRepository turmas, UnidadeRepository unidades, SolicitacaoTemporalService temporal, SolicitacaoExpiracaoService expiracao) {
+    public SolicitacaoService(SolicitacaoRepository solicitacoes, SalaRepository salas, UsuarioRepository usuarios, ReservaService reservas, NotificacaoRepository notificacoes, IdAllocatorService ids, TurmaRepository turmas, UnidadeRepository unidades, SolicitacaoTemporalService temporal, SolicitacaoExpiracaoService expiracao, UsuarioAtual usuarioAtual) {
         this.solicitacoes = solicitacoes;
         this.salas = salas;
         this.usuarios = usuarios;
@@ -54,6 +62,7 @@ public class SolicitacaoService {
         this.unidades = unidades;
         this.temporal = temporal;
         this.expiracao = expiracao;
+        this.usuarioAtual = usuarioAtual;
     }
 
     /**
@@ -130,14 +139,61 @@ public class SolicitacaoService {
     }
 
     public List<Solicitacao> listar(Long unidadeId, Long instrutorId) {
-        if (expiracao != null) expiracao.expirarVencidas();
-        if (instrutorId != null) return solicitacoes.findByInstrutorId(instrutorId);
-        return unidadeId == null ? solicitacoes.findAll() : solicitacoes.findByUnidadeId(unidadeId);
+        Usuario atual = exigirUsuarioLeitura();
+        if (atual.getPerfil() == Perfil.ADMIN) {
+            if (expiracao != null) expiracao.expirarVencidas();
+            if (instrutorId != null) return solicitacoes.findByInstrutorId(instrutorId);
+            return unidadeId == null ? solicitacoes.findAll() : solicitacoes.findByUnidadeId(unidadeId);
+        }
+
+        Long unidadePropria = atual.getUnidadeId();
+        if (unidadeId != null && !unidadeId.equals(unidadePropria))
+            throw new AcessoNegadoException("Acesso negado a outra unidade");
+
+        List<Solicitacao> resultado;
+        if (atual.getPerfil() == Perfil.INSTRUTOR) {
+            if (instrutorId != null && !instrutorId.equals(atual.getId()))
+                throw new AcessoNegadoException("Instrutor so pode listar as proprias solicitacoes");
+            resultado = solicitacoes.findByUnidadeIdAndInstrutorId(unidadePropria, atual.getId());
+        } else if (instrutorId != null) {
+            resultado = solicitacoes.findByUnidadeIdAndInstrutorId(unidadePropria, instrutorId);
+        } else {
+            resultado = solicitacoes.findByUnidadeId(unidadePropria);
+        }
+        expirarEscopadas(resultado);
+        return resultado;
     }
 
     public Solicitacao buscar(Long id) {
-        if (expiracao != null) expiracao.expirarVencidas();
-        return solicitacoes.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Solicitacao", id));
+        Usuario atual = exigirUsuarioLeitura();
+        Solicitacao solicitacao = solicitacoes.findById(id)
+                .orElseThrow(() -> new RecursoNaoEncontradoException("Solicitacao", id));
+        exigirLeituraSolicitacao(atual, solicitacao);
+        if (expiracao != null) expiracao.expirarSeVencida(solicitacao);
+        return solicitacao;
+    }
+
+    private Usuario exigirUsuarioLeitura() {
+        Usuario atual = usuarioAtual.obrigatorio();
+        if (atual.getPerfil() == null)
+            throw new AcessoNegadoException("Perfil nao autorizado para leitura");
+        if (atual.getPerfil() != Perfil.ADMIN && atual.getUnidadeId() == null)
+            throw new AcessoNegadoException("Usuario autenticado nao possui unidade");
+        return atual;
+    }
+
+    private void exigirLeituraSolicitacao(Usuario atual, Solicitacao solicitacao) {
+        if (atual.getPerfil() == Perfil.ADMIN) return;
+        if (!Objects.equals(atual.getUnidadeId(), solicitacao.getUnidadeId()))
+            throw new AcessoNegadoException("Acesso negado a outra unidade");
+        if (atual.getPerfil() == Perfil.INSTRUTOR
+                && !Objects.equals(atual.getId(), solicitacao.getInstrutorId()))
+            throw new AcessoNegadoException("Instrutor so pode consultar as proprias solicitacoes");
+    }
+
+    private void expirarEscopadas(List<Solicitacao> resultado) {
+        if (expiracao == null || resultado == null) return;
+        resultado.forEach(expiracao::expirarSeVencida);
     }
 
     public Map<String, Object> configuracaoTemporal() {
@@ -154,6 +210,7 @@ public class SolicitacaoService {
         Usuario instrutor = usuarios.findById(r.instrutorId()).orElseThrow(() -> new RecursoNaoEncontradoException("Instrutor", r.instrutorId()));
         if (!instrutor.getUnidadeId().equals(r.unidadeId()) || !sala.getUnidadeId().equals(r.unidadeId()))
             throw new RegraDeNegocioException("Solicitacao deve usar instrutor, sala e unidade compativeis");
+        Usuario ator = validarAutoriaAntesDaPersistencia(r);
         if (r.turnos() == null || r.turnos().isEmpty())
             throw new RegraDeNegocioException("A solicitacao deve ter ao menos um turno");
         validarTurma(r.turmaId(), r.unidadeId(), r.turnos());
@@ -187,7 +244,85 @@ public class SolicitacaoService {
         s.setMotivo(r.motivo());
         s.setUnidadeId(r.unidadeId());
         s.setId(proximoId());
-        return solicitacoes.save(s);
+        Solicitacao salva = solicitacoes.save(s);
+        if (ator.getPerfil() == Perfil.INSTRUTOR) {
+            notificarNovaSolicitacao(salva, instrutor, sala);
+        }
+        return salva;
+    }
+
+    /**
+     * Emite a coletiva de nova solicitacao somente para criacao por
+     * INSTRUTOR autenticado em seu proprio nome e unidade. Usada pela criacao
+     * REST direta e pela criacao via /api/sinc; atualizacoes nao passam por aqui.
+     */
+    public void notificarNovaSolicitacao(Solicitacao salva) {
+        if (salva == null || notificacoes == null) return;
+        Usuario atual = usuarioAtual.obrigatorio();
+        if (atual.getPerfil() != Perfil.INSTRUTOR) return;
+        exigirAutoriaDoInstrutor(atual, salva.getInstrutorId(), salva.getUnidadeId());
+        Usuario instrutor = usuarios.findById(salva.getInstrutorId())
+                .orElseThrow(() -> new RecursoNaoEncontradoException("Instrutor", salva.getInstrutorId()));
+        Sala sala = salas.findById(salva.getSalaId()).orElse(null);
+        notificarNovaSolicitacao(salva, instrutor, sala);
+    }
+
+    private void notificarNovaSolicitacao(Solicitacao salva, Usuario instrutor, Sala sala) {
+        if (salva == null || instrutor == null || notificacoes == null) return;
+
+        String nomeSala = sala == null || sala.getNome() == null || sala.getNome().isBlank()
+                ? "?" : sala.getNome();
+        String nomeInstrutor = instrutor.getNome() == null || instrutor.getNome().isBlank()
+                ? "" : instrutor.getNome();
+        LocalDate inicio = dataInicio(salva);
+        LocalDate fim = dataFim(salva);
+        boolean periodo = !Objects.equals(inicio, fim);
+        boolean especificas = salva.getDatasEspecificas() != null && salva.getDatasEspecificas().size() > 1;
+        StringBuilder msg = new StringBuilder();
+        msg.append(nomeInstrutor).append(" solicitou a sala \"").append(nomeSala).append("\" em ");
+        msg.append(labelData(inicio));
+        if (especificas) {
+            msg.append(" (").append(salva.getDatasEspecificas().size()).append(" data(s))");
+        } else if (periodo) {
+            msg.append(" até ").append(labelData(fim));
+        }
+        if (salva.getHoraInicio() != null && !salva.getHoraInicio().isBlank()
+                && salva.getHoraFim() != null && !salva.getHoraFim().isBlank()) {
+            msg.append(" das ").append(salva.getHoraInicio()).append(" às ").append(salva.getHoraFim());
+        }
+        msg.append(".");
+
+        Notificacao n = new Notificacao();
+        n.setId(proximoIdNotificacao());
+        n.setTipo("solic");
+        n.setTitulo("Nova Solicitação de Sala");
+        n.setMsg(msg.toString());
+        n.setParaPerfil(Perfil.COORDENADOR.json());
+        n.setParaId(null);
+        n.setUnidadeId(salva.getUnidadeId());
+        n.setLida(false);
+        n.setCriadaEm(Instant.now());
+        notificacoes.save(n);
+    }
+
+    private Usuario validarAutoriaAntesDaPersistencia(SolicitacaoRequest r) {
+        Usuario atual = usuarioAtual.obrigatorio();
+        exigirAutoriaDoInstrutor(atual, r.instrutorId(), r.unidadeId());
+        return atual;
+    }
+
+    private void exigirAutoriaDoInstrutor(Usuario atual, Long instrutorId, Long unidadeId) {
+        if (atual.getPerfil() != Perfil.INSTRUTOR) return;
+        if (!Objects.equals(atual.getId(), instrutorId)
+                || !Objects.equals(atual.getUnidadeId(), unidadeId)
+                || unidadeId == null) {
+            throw new AcessoNegadoException("Instrutor so pode criar solicitacao em seu nome e unidade");
+        }
+    }
+
+    private String labelData(LocalDate data) {
+        if (data == null) return "?";
+        return data.getDayOfMonth() + "/" + data.getMonthValue() + "/" + data.getYear();
     }
 
     private Long proximoId() {
@@ -278,13 +413,13 @@ public class SolicitacaoService {
     }
 
     private void validarUnidadeDoUsuario(Solicitacao solicitacao) {
-        var auth = org.springframework.security.core.context.SecurityContextHolder
-                .getContext().getAuthentication();
-        if (auth == null || auth.getName() == null || "anonymousUser".equals(auth.getName())) return;
-        if (auth.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()))) return;
-        Long unidadeUsuario = usuarios.findByEmailIgnoreCase(auth.getName())
-                .map(Usuario::getUnidadeId)
-                .orElseThrow(() -> new AcessoNegadoException("Usuario autenticado nao possui unidade"));
+        Usuario atual = usuarioAtual.obrigatorio();
+        if (atual.getPerfil() == null)
+            throw new AcessoNegadoException("Perfil nao autorizado para alterar solicitacao");
+        if (atual.getPerfil() == Perfil.ADMIN) return;
+        Long unidadeUsuario = atual.getUnidadeId();
+        if (unidadeUsuario == null)
+            throw new AcessoNegadoException("Usuario autenticado nao possui unidade");
         if (!Objects.equals(unidadeUsuario, solicitacao.getUnidadeId()))
             throw new AcessoNegadoException("Usuario nao pode alterar solicitacao de outra unidade");
     }

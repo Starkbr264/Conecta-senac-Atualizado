@@ -1,5 +1,8 @@
 package conecta.demo.controller;
 
+import conecta.demo.exception.AcessoNegadoException;
+import conecta.demo.model.Perfil;
+import conecta.demo.model.Usuario;
 import conecta.demo.service.DadosService;
 import conecta.demo.service.UsuarioAtual;
 import java.util.Map;
@@ -28,6 +31,11 @@ public class DadosController {
 
     @GetMapping("/dados")
     public Map<String, Object> dados() {
-        return usuarioAtual.buscar().map(dados::banco).orElseGet(dados::banco);
+        Usuario atual = usuarioAtual.obrigatorio();
+        if (atual.getPerfil() == null)
+            throw new AcessoNegadoException("Perfil nao autorizado para consultar dados");
+        if (atual.getPerfil() != Perfil.ADMIN && atual.getUnidadeId() == null)
+            throw new AcessoNegadoException("Usuario autenticado nao possui unidade");
+        return dados.banco(atual);
     }
 }

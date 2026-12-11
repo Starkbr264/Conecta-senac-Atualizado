@@ -3,6 +3,7 @@ package conecta.demo;
 import conecta.demo.exception.AcessoNegadoException;
 import conecta.demo.exception.RegraDeNegocioException;
 import conecta.demo.exception.RecursoNaoEncontradoException;
+import conecta.demo.model.Perfil;
 import conecta.demo.model.Sala;
 import conecta.demo.model.Usuario;
 import conecta.demo.repository.SalaRepository;
@@ -10,13 +11,17 @@ import conecta.demo.repository.UnidadeRepository;
 import conecta.demo.repository.UsuarioRepository;
 import conecta.demo.service.SalaService;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -24,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -54,7 +60,25 @@ class SalaServiceTest {
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.clearContext();
+        Usuario admin = new Usuario();
+        admin.setId(99L);
+        admin.setNome("Administrador de teste");
+        admin.setEmail("admin@senac.test");
+        admin.setSenha("$2a$10$hash");
+        admin.setPerfil(Perfil.ADMIN);
+        admin.setUnidadeId(UNIDADE_DA_SALA);
+        lenient().when(usuarios.findById(99L)).thenReturn(Optional.of(admin));
+        var autenticacao = new TestingAuthenticationToken(
+                admin.getEmail(), "n/a", "ROLE_ADMIN");
+        autenticacao.setDetails(Map.of("userId", 99L));
+        SecurityContextHolder.getContext().setAuthentication(autenticacao);
         service = new SalaService(salas, unidades, usuarios);
+    }
+
+    @AfterEach
+    void limparAutenticacao() {
+        SecurityContextHolder.clearContext();
     }
 
     private Sala sala(Long unidadeId) {
@@ -72,6 +96,7 @@ class SalaServiceTest {
     private Usuario usuario(Long unidadeId) {
         Usuario usuario = new Usuario();
         usuario.setUnidadeId(unidadeId);
+        usuario.setPerfil(Perfil.COORDENADOR);
         return usuario;
     }
 
@@ -276,11 +301,12 @@ class SalaServiceTest {
     }
 
     @Test
-    @DisplayName("Atualizar: usa o unidadeId do corpo para validar")
+    @DisplayName("Atualizar: ADMIN pode usar unidade de destino do corpo")
     void atualizarValidaUnidadeDoCorpo() {
         when(salas.findById(SALA_ID)).thenReturn(Optional.of(sala(UNIDADE_DA_SALA)));
-        when(usuarios.findById(USUARIO_DA_MESMA_UNIDADE))
-                .thenReturn(Optional.of(usuario(UNIDADE_DA_SALA)));
+        Usuario admin = usuario(UNIDADE_DA_SALA);
+        admin.setPerfil(Perfil.ADMIN);
+        when(usuarios.findById(USUARIO_DA_MESMA_UNIDADE)).thenReturn(Optional.of(admin));
         when(unidades.existsById(77L)).thenReturn(true);
         when(salas.save(any(Sala.class))).thenAnswer(inv -> inv.getArgument(0));
 

@@ -3,6 +3,8 @@ package conecta.demo;
 import conecta.demo.config.TestSecurityConfig;
 import conecta.demo.model.Solicitacao;
 import conecta.demo.model.StatusSolicitacao;
+import conecta.demo.model.Perfil;
+import conecta.demo.model.Usuario;
 import conecta.demo.repository.SalaRepository;
 import conecta.demo.repository.SolicitacaoRepository;
 import conecta.demo.repository.UnidadeRepository;
@@ -89,6 +91,9 @@ class SincSolicitacaoTemporalTest {
     @Autowired
     private SolicitacaoRepository solicitacoes;
 
+    @Autowired
+    private UsuarioRepository usuarios;
+
     private final tools.jackson.databind.ObjectMapper mapper = new tools.jackson.databind.ObjectMapper();
 
     private long unidadeId;
@@ -97,6 +102,17 @@ class SincSolicitacaoTemporalTest {
 
     @BeforeEach
     void preparar() throws Exception {
+        Usuario admin = usuarios.findById(1L).orElseGet(Usuario::new);
+        boolean precisaSalvar = admin.getId() == null || admin.getPerfil() != Perfil.ADMIN;
+        admin.setId(1L);
+        admin.setNome("Administrador temporal");
+        admin.setEmail("admin.temporal@senac.test");
+        admin.setSenha("$2a$10$hash");
+        admin.setPerfil(Perfil.ADMIN);
+        admin.setUnidadeId(1001L);
+        if (precisaSalvar) {
+            usuarios.saveAndFlush(admin);
+        }
         var autenticacao = new TestingAuthenticationToken(
                 "admin@senac.test", "n/a", "ROLE_ADMIN");
         autenticacao.setDetails(java.util.Map.of("userId", 1L));

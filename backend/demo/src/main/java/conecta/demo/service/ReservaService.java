@@ -1,14 +1,18 @@
 package conecta.demo.service;
 
 import conecta.demo.dto.ReservaRequest;
+import conecta.demo.exception.AcessoNegadoException;
 import conecta.demo.exception.RegraDeNegocioException;
 import conecta.demo.exception.RecursoNaoEncontradoException;
+import conecta.demo.model.Perfil;
 import conecta.demo.model.Reserva;
 import conecta.demo.model.Sala;
 import conecta.demo.model.Turma;
+import conecta.demo.model.Usuario;
 import conecta.demo.repository.ReservaRepository;
 import conecta.demo.repository.SalaRepository;
 import conecta.demo.repository.TurmaRepository;
+import conecta.demo.repository.UsuarioRepository;
 import java.util.List;
 import java.time.LocalTime;
 import java.time.format.DateTimeParseException;
@@ -25,27 +29,42 @@ public class ReservaService {
     private final SalaRepository salas;
     private final TurmaRepository turmas;
     private final IdAllocatorService ids;
+    private final UsuarioAtual usuarioAtual;
 
     public ReservaService(ReservaRepository reservas, SalaRepository salas, TurmaRepository turmas) {
-        this(reservas, salas, turmas, null);
+        this(reservas, salas, turmas, null, null, null);
+    }
+
+    public ReservaService(ReservaRepository reservas, SalaRepository salas, TurmaRepository turmas,
+                          IdAllocatorService ids) {
+        this(reservas, salas, turmas, ids, null, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public ReservaService(ReservaRepository reservas, SalaRepository salas, TurmaRepository turmas,
-                          IdAllocatorService ids) {
+                          IdAllocatorService ids, UsuarioRepository usuarios, UsuarioAtual usuarioAtual) {
         this.reservas = reservas;
         this.salas = salas;
         this.turmas = turmas;
         this.ids = ids;
+        this.usuarioAtual = usuarioAtual != null ? usuarioAtual : new UsuarioAtual(usuarios);
     }
 
     @Transactional(readOnly = true)
     public List<Reserva> listar(Long unidadeId) {
-        return unidadeId == null ? reservas.findAll() : reservas.findByUnidadeId(unidadeId);
+        return usuarioAtual.escopoLeitura(unidadeId)
+                .map(reservas::findByUnidadeId)
+                .orElseGet(reservas::findAll);
     }
 
     @Transactional(readOnly = true)
     public Reserva buscar(Long id) {
+        Reserva reserva = carregar(id);
+        usuarioAtual.exigirLeituraNaUnidade(reserva.getUnidadeId());
+        return reserva;
+    }
+
+    private Reserva carregar(Long id) {
         return reservas.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Reserva", id));
     }
 
@@ -55,6 +74,7 @@ public class ReservaService {
      * consulta de conflito antes de salvar a reserva.
      */
     public synchronized Reserva criar(ReservaRequest request) {
+        exigirUnidadeDeDestino(request.unidadeId());
         Reserva reserva = montar(request);
         validarSalaParaNovaOcupacao(reserva, null);
         validarDisponibilidade(reserva, null);
@@ -93,7 +113,10 @@ public class ReservaService {
     }
 
     public synchronized Reserva atualizar(Long id, ReservaRequest request) {
-        Reserva atual = buscar(id);
+        Reserva atual = carregar(id);
+        Usuario usuario = usuarioAtualObrigatorio();
+        exigirUnidadeDoRegistro(usuario, atual.getUnidadeId());
+        exigirUnidadeDeDestino(usuario, request.unidadeId());
         Reserva nova = montar(request);
         validarSalaParaNovaOcupacao(nova, id);
         validarDisponibilidade(nova, id);
@@ -111,9 +134,35 @@ public class ReservaService {
     }
 
     public void cancelar(Long id) {
-        Reserva reserva = buscar(id);
+        Reserva reserva = carregar(id);
+        exigirUnidadeDoRegistro(usuarioAtualObrigatorio(), reserva.getUnidadeId());
         reserva.setStatus("CANCELADA");
         reservas.save(reserva);
+    }
+
+    private Usuario usuarioAtualObrigatorio() {
+        return usuarioAtual.obrigatorio();
+    }
+
+    private void exigirUnidadeDeDestino(Long unidadeDestino) {
+        exigirUnidadeDeDestino(usuarioAtualObrigatorio(), unidadeDestino);
+    }
+
+    private void exigirUnidadeDeDestino(Usuario usuario, Long unidadeDestino) {
+        if (usuario.getPerfil() == Perfil.ADMIN) return;
+        if (unidadeDestino == null
+                || usuario.getUnidadeId() == null
+                || !usuario.getUnidadeId().equals(unidadeDestino)) {
+            throw new AcessoNegadoException("Nao e possivel escrever reservas de outras unidades");
+        }
+    }
+
+    private void exigirUnidadeDoRegistro(Usuario usuario, Long unidadeRegistro) {
+        if (usuario.getPerfil() == Perfil.ADMIN) return;
+        if (usuario.getUnidadeId() == null
+                || !usuario.getUnidadeId().equals(unidadeRegistro)) {
+            throw new AcessoNegadoException("Nao e possivel operar reservas de outras unidades");
+        }
     }
 
     private Reserva montar(ReservaRequest r) {

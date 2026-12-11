@@ -1,11 +1,15 @@
 package conecta.demo.security;
 
 import conecta.demo.repository.UsuarioRepository;
+import conecta.demo.model.Usuario;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -34,13 +38,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (header != null && header.startsWith("Bearer ")) {
             String token = header.substring(7);
             try {
-                String email = jwt.email(token);
-                String perfil = jwt.perfil(token);
                 Long userId = jwt.exigirUserId(token);
-                if (!usuarios.existsById(userId)) throw new IllegalArgumentException("Usuario JWT inexistente");
-                var authorities = java.util.List.of(new SimpleGrantedAuthority("ROLE_" + perfil.toUpperCase()));
-                var auth = new UsernamePasswordAuthenticationToken(email, null, authorities);
-                if (userId != null) auth.setDetails(java.util.Map.of("userId", userId));
+                Usuario usuario = usuarios.findById(userId)
+                        .orElseThrow(() -> new IllegalArgumentException("Usuario JWT inexistente"));
+                if (usuario.getPerfil() == null || usuario.getEmail() == null
+                        || usuario.getEmail().isBlank()) {
+                    throw new IllegalArgumentException("Usuario JWT sem perfil ou email valido");
+                }
+
+                var authorities = java.util.List.of(new SimpleGrantedAuthority(
+                        "ROLE_" + usuario.getPerfil().name().toUpperCase(Locale.ROOT)));
+                var auth = new UsernamePasswordAuthenticationToken(usuario.getEmail(), null, authorities);
+                Map<String, Object> details = new HashMap<>();
+                details.put("userId", userId);
+                details.put("perfil", usuario.getPerfil());
+                details.put("unidadeId", usuario.getUnidadeId());
+                auth.setDetails(details);
                 SecurityContextHolder.getContext().setAuthentication(auth);
             } catch (Exception e) {
                 // Token invalido ou expirado — segue sem autenticacao (401 sera retornado pelo SecurityFilterChain)

@@ -1,11 +1,15 @@
 package conecta.demo;
 
 import conecta.demo.controller.SalaController;
+import conecta.demo.dto.SalaStatusResponse;
 import conecta.demo.exception.AcessoNegadoException;
 import conecta.demo.exception.ApiExceptionHandler;
 import conecta.demo.exception.RegraDeNegocioException;
 import conecta.demo.model.Sala;
 import conecta.demo.service.SalaService;
+import conecta.demo.service.SalaStatusService;
+import java.time.LocalDate;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,10 +22,13 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -42,14 +49,62 @@ class SalaControllerTest {
     @Mock
     private SalaService service;
 
+    @Mock
+    private SalaStatusService statusService;
+
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
         mockMvc = MockMvcBuilders
-                .standaloneSetup(new SalaController(service))
+                .standaloneSetup(new SalaController(service, statusService))
                 .setControllerAdvice(new ApiExceptionHandler())
                 .build();
+    }
+
+    @Test
+    @DisplayName("GET /api/salas/status mantem o contrato consumido pelo Web")
+    void statusMantemContratoHttp() throws Exception {
+        SalaStatusResponse resposta = new SalaStatusResponse(
+                5001L, "Lab Informatica 01", "livre", null, null, null, null, "livre");
+        when(statusService.listar(
+                eq(1L),
+                eq(LocalDate.of(2026, 1, 10)),
+                eq(LocalDate.of(2026, 1, 10)),
+                eq("08:00"),
+                eq("10:00"),
+                eq("Matutino"))).thenReturn(List.of(resposta));
+
+        mockMvc.perform(get("/api/salas/status")
+                        .param("unidadeId", "1")
+                        .param("inicio", "2026-01-10")
+                        .param("fim", "2026-01-10")
+                        .param("horaInicio", "08:00")
+                        .param("horaFim", "10:00")
+                        .param("turno", "Matutino"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(5001))
+                .andExpect(jsonPath("$[0].nome").value("Lab Informatica 01"))
+                .andExpect(jsonPath("$[0].status").value("livre"))
+                .andExpect(jsonPath("$[0].statusAtual").value("livre"));
+
+        verify(statusService).listar(
+                eq(1L),
+                eq(LocalDate.of(2026, 1, 10)),
+                eq(LocalDate.of(2026, 1, 10)),
+                eq("08:00"),
+                eq("10:00"),
+                eq("Matutino"));
+    }
+
+    @Test
+    @DisplayName("GET /api/salas/status negado pelo service responde 403")
+    void statusNegadoResponde403() throws Exception {
+        when(statusService.listar(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AcessoNegadoException("Acesso negado a outra unidade"));
+
+        mockMvc.perform(get("/api/salas/status").param("unidadeId", "2"))
+                .andExpect(status().isForbidden());
     }
 
     @Test

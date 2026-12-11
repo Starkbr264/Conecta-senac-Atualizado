@@ -15,7 +15,6 @@
 
 import {
   addChaveAsync,
-  addNotifAsync,
   countNaoLidas,
   delChaveAsync,
   devolverChaveAsync,
@@ -638,21 +637,6 @@ export async function liberarChaveRapido(chaveId: number): Promise<void> {
   if (!confirm('Registrar chave como devolvida à recepção?')) return;
   try {
     await devolverChaveAsync(chaveId);
-    if (respId) {
-      const resp = getUserById(respId);
-      const sala = getSalaById(c ? c.salaId : null);
-      const perfil = resp ? resp.perfil || 'instrutor' : 'instrutor';
-      await addNotifAsync({
-        para: perfil,
-        paraId: respId,
-        tipo: 'chave',
-        titulo: 'Chave devolvida — ' + (sala ? sala.nome : 'sala'),
-        msg:
-          'A chave ' +
-          (c ? '"' + c.codigo + '"' : '') +
-          ' foi registrada como devolvida na recepção.',
-      });
-    }
     toast('Chave registrada como devolvida!', 'ok');
   } catch {
     toast('Erro ao devolver chave.', 'erro');
@@ -784,16 +768,6 @@ export async function confirmarAtribuir(): Promise<void> {
   const perfil = resp ? resp.perfil || 'instrutor' : 'instrutor';
   try {
     await retirarChaveAsync(chaveId, respId);
-    await addNotifAsync({
-      para: perfil,
-      paraId: respId,
-      tipo: 'chave',
-      titulo: 'Chave atribuída a você — ' + (sala ? sala.nome : 'sala'),
-      msg:
-        'A chave ' +
-        (c ? '"' + c.codigo + '"' : '') +
-        ' foi registrada em seu nome pela recepção. Lembre-se de devolvê-la ao sair.',
-    });
     toast('Chave atribuída a ' + (resp ? resp.nome : 'responsável') + '!', 'ok');
   } catch {
     toast('Erro ao atribuir chave.', 'erro');
@@ -809,21 +783,6 @@ export async function devolverChaveRec(): Promise<void> {
   const respId = c ? c.instrutorId : null;
   try {
     await devolverChaveAsync(chaveId);
-    if (respId) {
-      const resp = getUserById(respId);
-      const perfil = resp ? resp.perfil || 'instrutor' : 'instrutor';
-      const sala = getSalaById(c ? c.salaId : null);
-      await addNotifAsync({
-        para: perfil,
-        paraId: respId,
-        tipo: 'chave',
-        titulo: 'Chave devolvida — ' + (sala ? sala.nome : 'sala'),
-        msg:
-          'A chave ' +
-          (c ? '"' + c.codigo + '"' : '') +
-          ' foi registrada como devolvida. Obrigado!',
-      });
-    }
     toast('Chave registrada como devolvida!', 'ok');
   } catch {
     toast('Erro ao devolver chave.', 'erro');

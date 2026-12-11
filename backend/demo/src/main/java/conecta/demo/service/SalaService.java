@@ -4,6 +4,7 @@ import conecta.demo.exception.AcessoNegadoException;
 import conecta.demo.exception.RegraDeNegocioException;
 import conecta.demo.exception.RecursoNaoEncontradoException;
 import conecta.demo.model.Sala;
+import conecta.demo.model.Perfil;
 import conecta.demo.model.Usuario;
 import conecta.demo.repository.SalaRepository;
 import conecta.demo.repository.ReservaRepository;
@@ -47,20 +48,29 @@ public class SalaService {
         this.usuarios = usuarios;
         this.reservas = reservas;
         this.ids = ids;
-        this.usuarioAtual = usuarioAtual;
+        this.usuarioAtual = usuarioAtual != null ? usuarioAtual : new UsuarioAtual(usuarios);
     }
 
     @Transactional(readOnly = true)
     public List<Sala> listar(Long unidadeId) {
-        return unidadeId == null ? salas.findAll() : salas.findByUnidadeId(unidadeId);
+        return usuarioAtual.escopoLeitura(unidadeId)
+                .map(salas::findByUnidadeId)
+                .orElseGet(salas::findAll);
     }
 
     @Transactional(readOnly = true)
     public Sala buscar(Long id) {
+        Sala sala = carregar(id);
+        usuarioAtual.exigirLeituraNaUnidade(sala.getUnidadeId());
+        return sala;
+    }
+
+    private Sala carregar(Long id) {
         return salas.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Sala", id));
     }
 
     public Sala criar(Sala sala) {
+        exigirUnidadeDeDestino(sala.getUnidadeId(), usuarioAtualId());
         validar(sala);
         sala.setId(proximoId());
         return salas.save(sala);
@@ -79,11 +89,12 @@ public class SalaService {
      * contrario, {@link AcessoNegadoException} (HTTP 403).</p>
      */
     public Sala atualizar(Long id, Long usuarioId, Sala entrada) {
-        Sala atual = buscar(id);
+        Sala atual = carregar(id);
         // Autorizacao ANTES da validacao do payload: um usuario que nao e
         // dono da sala deve receber 403 independente de a unidade de destino
         // existir — e nao 409, que revelaria informacao de outra unidade.
         exigirMesmaUnidade(atual, usuarioId);
+        exigirUnidadeDeDestino(entrada.getUnidadeId(), usuarioId);
         validar(entrada);
 
         atual.setNome(entrada.getNome());
@@ -105,22 +116,48 @@ public class SalaService {
     }
 
     public void excluir(Long id) {
-        Sala sala = buscar(id);
+        Sala sala = carregar(id);
+        exigirMesmaUnidade(sala, usuarioAtualId());
         if (reservas != null && reservas.existsBySalaId(id))
             throw new RegraDeNegocioException("Sala possui reservas vinculadas; remova-as primeiro");
         salas.delete(sala);
     }
 
-    /** Impede atualizacao de sala que nao pertence a unidade do usuario. */
+    private Long usuarioAtualId() {
+        return usuarioAtual == null
+                ? null
+                : usuarioAtual.buscar().map(Usuario::getId).orElse(null);
+    }
+
+    /** Impede escrita de sala fora da unidade do usuario, com ADMIN global. */
     private void exigirMesmaUnidade(Sala atual, Long usuarioId) {
+        Usuario usuario = usuarioObrigatorio(usuarioId);
+        if (usuario.getPerfil() == Perfil.ADMIN) return;
+        if (!java.util.Objects.equals(usuario.getUnidadeId(), atual.getUnidadeId())) {
+            throw new AcessoNegadoException("Nao e possivel atualizar salas de outras unidades");
+        }
+    }
+
+    private void exigirUnidadeDeDestino(Long unidadeDestino, Long usuarioId) {
+        Usuario usuario = usuarioObrigatorio(usuarioId);
+        if (usuario.getPerfil() == Perfil.ADMIN) return;
+        if (unidadeDestino == null
+                || usuario.getUnidadeId() == null
+                || !usuario.getUnidadeId().equals(unidadeDestino)) {
+            throw new AcessoNegadoException("Nao e possivel escrever salas de outras unidades");
+        }
+    }
+
+    private Usuario usuarioObrigatorio(Long usuarioId) {
         if (usuarioId == null) {
             throw new AcessoNegadoException("Identificacao do usuario e obrigatoria para alterar sala");
         }
         Usuario usuario = usuarios.findById(usuarioId)
                 .orElseThrow(() -> new RecursoNaoEncontradoException("Usuario", usuarioId));
-        if (!usuario.getUnidadeId().equals(atual.getUnidadeId())) {
-            throw new AcessoNegadoException("Nao e possivel atualizar salas de outras unidades");
+        if (usuario.getPerfil() == null) {
+            throw new AcessoNegadoException("Perfil nao autorizado para escrever sala");
         }
+        return usuario;
     }
 
     private void validar(Sala sala) {

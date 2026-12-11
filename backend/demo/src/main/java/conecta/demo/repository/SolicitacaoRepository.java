@@ -12,6 +12,8 @@ public interface SolicitacaoRepository extends JpaRepository<Solicitacao, Long> 
 
 	List<Solicitacao> findByInstrutorId(Long instrutorId);
 
+	List<Solicitacao> findByUnidadeIdAndInstrutorId(Long unidadeId, Long instrutorId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("select s from Solicitacao s where s.status = :status")
     List<Solicitacao> findByStatusForUpdate(@Param("status") StatusSolicitacao status);

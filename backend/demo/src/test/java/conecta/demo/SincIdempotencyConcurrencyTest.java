@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import conecta.demo.repository.SincOperacaoRepository;
 import conecta.demo.repository.UnidadeRepository;
+import conecta.demo.repository.UsuarioRepository;
+import conecta.demo.model.Perfil;
+import conecta.demo.model.Usuario;
 import conecta.demo.service.SincService;
 import java.util.List;
 import java.util.ArrayList;
@@ -13,6 +16,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.security.authentication.TestingAuthenticationToken;
@@ -31,6 +35,24 @@ class SincIdempotencyConcurrencyTest {
 
     @Autowired
     private SincOperacaoRepository operacoes;
+
+    @Autowired
+    private UsuarioRepository usuarios;
+
+    @BeforeEach
+    void garantirUsuarioAutenticado() {
+        Usuario admin = usuarios.findById(1L).orElseGet(Usuario::new);
+        boolean precisaSalvar = admin.getId() == null || admin.getPerfil() != Perfil.ADMIN;
+        admin.setId(1L);
+        admin.setNome("Administrador concorrencia");
+        admin.setEmail("admin.concorrencia@senac.test");
+        admin.setSenha("$2a$10$hash");
+        admin.setPerfil(Perfil.ADMIN);
+        admin.setUnidadeId(1001L);
+        if (precisaSalvar) {
+            usuarios.saveAndFlush(admin);
+        }
+    }
 
     @Test
     void duasRequisicoesConcorrentesExecutamUmaUnicaOperacao() throws Exception {

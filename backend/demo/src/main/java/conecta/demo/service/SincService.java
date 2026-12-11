@@ -70,6 +70,7 @@ public class SincService {
     private final ReservaService reservaService;
     private final ChaveService chaveService;
     private final SolicitacaoService solicitacaoService;
+    private final UsuarioAtual usuarioAtual;
     private final IdAllocatorService ids;
     private final SincOperacaoRepository operacoes;
     private final Validator validator;
@@ -84,7 +85,8 @@ public class SincService {
                        ChaveService chaveService, Validator validator, IdAllocatorService ids) {
         this(usuarios, unidades, salas, turmas, reservas, chaves, notificacoes, solicitacoes, sessoes,
                 seedService, dados, usuarioService, unidadeService, salaService, turmaService,
-                reservaService, chaveService, null, validator, ids, null);
+                reservaService, chaveService, null, validator, ids, null,
+                new UsuarioAtual(usuarios));
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -95,7 +97,8 @@ public class SincService {
                        DadosService dados, UsuarioService usuarioService, UnidadeService unidadeService,
                         SalaService salaService, TurmaService turmaService, ReservaService reservaService,
                         ChaveService chaveService, SolicitacaoService solicitacaoService,
-                        Validator validator, IdAllocatorService ids, SincOperacaoRepository operacoes) {
+                        Validator validator, IdAllocatorService ids, SincOperacaoRepository operacoes,
+                        UsuarioAtual usuarioAtual) {
         this.usuarios = usuarios;
         this.unidades = unidades;
         this.salas = salas;
@@ -114,6 +117,7 @@ public class SincService {
         this.reservaService = reservaService;
         this.chaveService = chaveService;
         this.solicitacaoService = solicitacaoService;
+        this.usuarioAtual = usuarioAtual;
         this.validator = validator;
         this.ids = ids;
         this.operacoes = operacoes;
@@ -154,6 +158,7 @@ public class SincService {
                 return lerResposta(anterior.get().getRespostaJson());
             }
         }
+        validarCriacaoGenericaNotificacaoBloqueada(corpo);
         // Recupera vencimentos ocorridos enquanto o cliente ou o Render estavam
         // suspensos; o agendador em memória nunca é a única garantia.
         solicitacaoService.expirarVencidas();
@@ -183,14 +188,7 @@ public class SincService {
     }
 
     private Long usuarioAutenticadoId() {
-        var auth = org.springframework.security.core.context.SecurityContextHolder
-                .getContext().getAuthentication();
-        if (auth == null || auth.getName() == null || "anonymousUser".equals(auth.getName())) return null;
-        if (auth.getDetails() instanceof java.util.Map<?, ?> details
-                && details.get("userId") instanceof Number id) {
-            return id.longValue();
-        }
-        return null;
+        return usuarioAtual.buscar().map(Usuario::getId).orElse(null);
     }
 
     @SuppressWarnings("unchecked")
@@ -199,6 +197,24 @@ public class SincService {
             return new tools.jackson.databind.ObjectMapper().readValue(json, Map.class);
         } catch (Exception ex) {
             throw new IllegalStateException("Falha ao ler operacao de sincronizacao", ex);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void validarCriacaoGenericaNotificacaoBloqueada(Map<String, Object> corpo) {
+        if (corpo == null) return;
+        Object criadosObj = corpo.get("criados");
+        if (criadosObj == null) return;
+        if (!(criadosObj instanceof Map<?, ?> criadosMapa)) {
+            throw new DadosInvalidosException("criados", "deve ser um objeto");
+        }
+        if (!criadosMapa.containsKey("notificacoes")) return;
+        Object notificacoesObj = criadosMapa.get("notificacoes");
+        if (!(notificacoesObj instanceof List<?> notificacoesLista)) {
+            throw new DadosInvalidosException("criados.notificacoes", "deve ser uma lista");
+        }
+        if (!notificacoesLista.isEmpty()) {
+            throw new AcessoNegadoException("Criacao generica de notificacoes nao e permitida por sincronizacao");
         }
     }
 
@@ -229,6 +245,9 @@ public class SincService {
      */
     @Transactional
     public Map<String, Object> resetar() {
+        Usuario atual = usuarioAtual.obrigatorio();
+        if (atual.getPerfil() != Perfil.ADMIN)
+            throw new AcessoNegadoException("Perfil nao autorizado para resetar");
         // deleteAll() do Spring Data usa bulk DELETE (sem cascade de
         // @ElementCollection). Iteramos para que o Hibernate remova as
         // tabelas-filho (sala_turnos, sala_turnos_legado, etc.) antes.
@@ -246,7 +265,7 @@ public class SincService {
 
         Map<String, Object> resposta = new LinkedHashMap<>();
         resposta.put("ok", true);
-        resposta.put("banco", bancoVisivel());
+        resposta.put("banco", bancoVisivel(atual));
         return resposta;
     }
 
@@ -316,6 +335,9 @@ public class SincService {
         for (Map.Entry<String, Object> entrada : remocoes.entrySet()) {
             String colecao = entrada.getKey();
             validarPermissaoSincronizacao(colecao, perfilAutenticado());
+            if ("notificacoes".equals(colecao)) {
+                throw new AcessoNegadoException("Exclusao de notificacoes nao e permitida pelo /api/sinc");
+            }
             if (!(entrada.getValue() instanceof List<?>))
                 throw new DadosInvalidosException("remocoes." + colecao, "deve ser uma lista");
             @SuppressWarnings("unchecked")
@@ -355,45 +377,37 @@ public class SincService {
     }
 
     private Perfil perfilAutenticado() {
-        var auth = org.springframework.security.core.context.SecurityContextHolder
-                .getContext().getAuthentication();
-        if (auth == null || auth.getAuthorities() == null) return null;
-        return auth.getAuthorities().stream()
-                .map(a -> a.getAuthority().replaceFirst("^ROLE_", ""))
-                .map(valor -> {
-                    try {
-                        return Perfil.from(valor);
-                    } catch (IllegalArgumentException ex) {
-                        return null;
-                    }
-                })
-                .filter(java.util.Objects::nonNull)
-                .findFirst().orElse(null);
+        return usuarioAtual.obrigatorio().getPerfil();
     }
 
     private Map<String, Object> bancoVisivel() {
-        var auth = org.springframework.security.core.context.SecurityContextHolder
-                .getContext().getAuthentication();
-        if (auth == null || auth.getName() == null || "anonymousUser".equals(auth.getName()))
-            return dados.banco();
-        return usuarios.findByEmailIgnoreCase(auth.getName())
-                .map(dados::banco).orElseGet(dados::banco);
+        return bancoVisivel(usuarioAtual.obrigatorio());
+    }
+
+    private Map<String, Object> bancoVisivel(Usuario atual) {
+        if (atual.getPerfil() == null)
+            throw new AcessoNegadoException("Perfil nao autorizado para sincronizacao");
+        if (atual.getPerfil() != Perfil.ADMIN && atual.getUnidadeId() == null)
+            throw new AcessoNegadoException("Usuario autenticado nao possui unidade");
+        return dados.banco(atual);
     }
 
     private void validarUnidadeDoPayload(String colecao, Map<String, Object> item) {
-        Perfil perfil = perfilAutenticado();
-        if (perfil == null || perfil == Perfil.ADMIN) return;
-        var auth = org.springframework.security.core.context.SecurityContextHolder
-                .getContext().getAuthentication();
-        Long unidadeDoUsuario = usuarios.findByEmailIgnoreCase(auth.getName())
-                .map(Usuario::getUnidadeId).orElse(null);
+        Usuario atual = usuarioAtual.obrigatorio();
+        Perfil perfil = atual.getPerfil();
+        if (perfil == null)
+            throw new AcessoNegadoException("Perfil nao autorizado para sincronizacao");
+        if (perfil == Perfil.ADMIN) return;
+        Long unidadeDoUsuario = atual.getUnidadeId();
+        if (unidadeDoUsuario == null)
+            throw new AcessoNegadoException("Registro fora da unidade do usuario autenticado");
         Long unidadeDoItem = longOuNull(item.get("unidadeId"), colecao + ".unidadeId");
         if ("notificacoes".equals(colecao) && unidadeDoItem == null) {
             Long paraId = longOuNull(item.get("paraId"), colecao + ".paraId");
             unidadeDoItem = paraId == null ? null : usuarios.findById(paraId)
                     .map(Usuario::getUnidadeId).orElse(null);
         }
-        if (unidadeDoUsuario == null || unidadeDoItem == null || !unidadeDoUsuario.equals(unidadeDoItem))
+        if (unidadeDoItem == null || !unidadeDoUsuario.equals(unidadeDoItem))
             throw new AcessoNegadoException("Registro fora da unidade do usuario autenticado");
     }
 
@@ -464,6 +478,9 @@ public class SincService {
         // estourar NullPointerException e derrubar as demais colecoes.
         Long id = longObrigatorio(item.get("id"), colecao + ".id");
         Object persistido = criacao ? null : buscarPersistido(colecao, id);
+        if (!criacao && "notificacoes".equals(colecao)) {
+            return atualizarSomenteLeituraDeNotificacao(item, (Notificacao) persistido);
+        }
         if (!criacao) {
             validarUnidadeDoRegistro(colecao, id);
             Long unidadeReal = unidadeDoRegistro(colecao, id);
@@ -615,6 +632,8 @@ public class SincService {
                 return reservas.save(r).getId();
             case "chaves":
                 Chave c = persistido instanceof Chave existente ? existente : new Chave();
+                StatusChave statusAnterior = c.getStatus();
+                Long responsavelAnterior = c.getInstrutorId();
                 c.setId(id);
                 c.setCodigo(str(item.get("codigo")));
                 c.setSalaId(longOuNull(item.get("salaId"), colecao + ".salaId"));
@@ -625,7 +644,11 @@ public class SincService {
                 c.setUnidadeId(longOuNull(item.get("unidadeId"), colecao + ".unidadeId"));
                 validarEntidade(c);
                 chaveService.validarParaSincronizacao(c, c.getId());
-                return chaves.save(c).getId();
+                Chave salva = chaves.save(c);
+                if (!criacao) {
+                    notificarTransicaoDeChave(statusAnterior, responsavelAnterior, salva);
+                }
+                return salva.getId();
             case "notificacoes":
                 Notificacao n = persistido instanceof Notificacao existente ? existente : new Notificacao();
                 n.setId(id);
@@ -716,7 +739,11 @@ public class SincService {
                  }
                 validarEntidade(sol);
                 solicitacaoService.validarParaSincronizacao(sol, estadoTemporalAnterior);
-                return solicitacoes.save(sol).getId();
+                Solicitacao solicitacaoSalva = solicitacoes.save(sol);
+                if (criacao) {
+                    solicitacaoService.notificarNovaSolicitacao(solicitacaoSalva);
+                }
+                return solicitacaoSalva.getId();
             default:
                 throw new AcessoNegadoException("Colecao nao autorizada para sincronizacao");
         }
@@ -741,7 +768,10 @@ public class SincService {
     }
 
     private void validarUnidadeDoRegistro(String colecao, Long id) {
-        Perfil perfil = perfilAutenticado();
+        Usuario atual = usuarioAtual.obrigatorio();
+        Perfil perfil = atual.getPerfil();
+        if (perfil == null)
+            throw new AcessoNegadoException("Perfil nao autorizado para sincronizacao");
         if (perfil == Perfil.ADMIN) return;
 
         Long unidadeRegistro = switch (colecao) {
@@ -772,10 +802,7 @@ public class SincService {
             default -> throw new AcessoNegadoException("Colecao nao autorizada para remocao");
         };
 
-        var auth = org.springframework.security.core.context.SecurityContextHolder
-                .getContext().getAuthentication();
-        Long unidadeUsuario = auth == null ? null : usuarios.findByEmailIgnoreCase(auth.getName())
-                .map(Usuario::getUnidadeId).orElse(null);
+        Long unidadeUsuario = atual.getUnidadeId();
         if (unidadeUsuario == null || !java.util.Objects.equals(unidadeUsuario, unidadeRegistro))
             throw new AcessoNegadoException("Usuario nao pode remover registro de outra unidade");
     }
@@ -920,6 +947,93 @@ public class SincService {
         if (!Set.of("livre", "ocupada", "iminente", "manutencao", "indisponivel").contains(status))
             throw new DadosInvalidosException(campo, "status manual desconhecido");
         return status;
+    }
+
+    private Long atualizarSomenteLeituraDeNotificacao(Map<String, Object> item, Notificacao persistida) {
+        Usuario atual = usuarioAtual.obrigatorio();
+        if (atual.getPerfil() == null) {
+            throw new AcessoNegadoException("Perfil nao autorizado para sincronizacao");
+        }
+        if (!java.util.Objects.equals(persistida.getParaId(), atual.getId())) {
+            throw new AcessoNegadoException("Usuario nao pode atualizar notificacao de outro destinatario");
+        }
+
+        boolean lidaRecebida = item.get("lida") != null
+                && Boolean.parseBoolean(item.get("lida").toString());
+        boolean imutaveisIguais =
+                java.util.Objects.equals(str(item.get("tipo")), persistida.getTipo())
+                && java.util.Objects.equals(str(item.get("titulo")), persistida.getTitulo())
+                && java.util.Objects.equals(str(item.get("msg")), persistida.getMsg())
+                && java.util.Objects.equals(
+                        longOuNull(item.get("paraId"), "notificacoes.paraId"), persistida.getParaId())
+                && java.util.Objects.equals(
+                        str(item.get("paraPerfil")), persistida.getParaPerfil())
+                && java.util.Objects.equals(
+                        longOuNull(item.get("unidadeId"), "notificacoes.unidadeId"), persistida.getUnidadeId())
+                && java.util.Objects.equals(
+                        instantOuNull(item.get("criadaEm"), "notificacoes.criadaEm"), persistida.getCriadaEm());
+        if (!imutaveisIguais) {
+            throw new AcessoNegadoException("Notificacao possui campos imutaveis alterados");
+        }
+        if (persistida.isLida() && !lidaRecebida) {
+            throw new AcessoNegadoException("Estado lida nao pode ser revertido");
+        }
+        if (lidaRecebida && !persistida.isLida()) {
+            persistida.setLida(true);
+            notificacoes.save(persistida);
+        }
+        return persistida.getId();
+    }
+
+    private void notificarTransicaoDeChave(StatusChave statusAnterior, Long responsavelAnterior, Chave salva) {
+        if (salva == null) return;
+        boolean atribuicao = statusAnterior == StatusChave.DISPONIVEL
+                && salva.getStatus() == StatusChave.RETIRADA
+                && salva.getInstrutorId() != null
+                && !java.util.Objects.equals(salva.getInstrutorId(), responsavelAnterior);
+        boolean devolucao = statusAnterior == StatusChave.RETIRADA
+                && salva.getStatus() == StatusChave.DISPONIVEL
+                && responsavelAnterior != null;
+        if (!atribuicao && !devolucao) return;
+
+        Long destinatarioId = atribuicao ? salva.getInstrutorId() : responsavelAnterior;
+        Usuario destinatario = usuarios.findById(destinatarioId).orElse(null);
+        if (destinatario == null || destinatario.getPerfil() == null) {
+            throw new RegraDeNegocioException("Usuario destinatario da notificacao nao existe");
+        }
+
+        Sala sala = salas.findById(salva.getSalaId()).orElse(null);
+        String nomeSala = sala == null || sala.getNome() == null || sala.getNome().isBlank()
+                ? "sala" : sala.getNome();
+        String codigo = salva.getCodigo() == null || salva.getCodigo().isBlank() ? "chave" : salva.getCodigo();
+
+        Notificacao n = new Notificacao();
+        n.setId(proximoIdNotificacao());
+        n.setTipo("chave");
+        if (atribuicao) {
+            n.setTitulo("Chave atribuída a você — " + nomeSala);
+            n.setMsg("A chave \"" + codigo + "\" foi registrada em seu nome pela recepção. "
+                    + "Lembre-se de devolvê-la ao sair.");
+        } else {
+            n.setTitulo("Chave devolvida — " + nomeSala);
+            n.setMsg("A chave \"" + codigo + "\" foi registrada como devolvida na recepção.");
+        }
+        n.setParaPerfil(destinatario.getPerfil().json());
+        n.setParaId(destinatario.getId());
+        n.setUnidadeId(salva.getUnidadeId());
+        n.setLida(false);
+        n.setCriadaEm(Instant.now());
+        validarEntidade(n);
+        validarNotificacao(n);
+        notificacoes.save(n);
+    }
+
+    private long proximoIdNotificacao() {
+        if (ids != null) {
+            return ids.next("notificacoes",
+                    () -> notificacoes.findAll().stream().mapToLong(Notificacao::getId).max().orElse(0L));
+        }
+        throw new IllegalStateException("IdAllocatorService nao configurado para notificacoes");
     }
 
     private void validarNotificacao(Notificacao notificacao) {

@@ -29,7 +29,6 @@
  */
 
 import {
-  addNotifAsync,
   addSolicAsync,
   countNaoLidas,
   getNotifsPara,
@@ -724,22 +723,8 @@ export async function enviarSolic(): Promise<void> {
     modo: modoData,
   } as unknown as NovaSolicitacao;
 
-  const sala = getSalaById(salaId);
-  const horario = horaIni && horaFim ? ` das ${horaIni} às ${horaFim}` : '';
   try {
     await addSolicAsync(payload);
-    await addNotifAsync({
-      paraPerfil: 'coordenador',
-      unidadeId: unidadePadrao(),
-      tipo: 'solic',
-      titulo: 'Nova Solicitação de Sala',
-      msg:
-        `${sess?.nome ?? ''} solicitou a sala "${sala ? sala.nome : '?'}"` +
-        ` em ${fmtData(dataIniGlobal)}` +
-        (modoData === 'periodo' ? ` até ${fmtData(dataFimGlobal)}` : '') +
-        (modoData === 'especificas' ? ` (${datasParaEnviar.length} data(s))` : '') +
-        `${horario}.`,
-    });
   } catch (erro) {
     if (erro instanceof ErroApi && erro.status === 409) {
       toast(erro.message || 'A disponibilidade da sala foi alterada. Atualize a tela e tente novamente.', 'erro');
