@@ -28,7 +28,7 @@ public class NotificacaoController {
         this.notificacoes = notificacoes;
     }
 
-    /** Sem {@code paraId} devolve todas — comportamento original, mantido. */
+    /** Sem {@code paraId}, devolve somente as notificacoes autorizadas ao usuario autenticado. */
     @GetMapping
     public List<Notificacao> listar(@RequestParam(required = false) Long paraId) {
         return notificacoes.listar(paraId);

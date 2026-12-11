@@ -4,9 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import conecta.demo.dto.ReservaRequest;
 import conecta.demo.exception.RegraDeNegocioException;
+import conecta.demo.model.Perfil;
 import conecta.demo.model.Sala;
+import conecta.demo.model.Usuario;
 import conecta.demo.repository.ReservaRepository;
 import conecta.demo.repository.SalaRepository;
+import conecta.demo.repository.UsuarioRepository;
 import conecta.demo.service.ReservaService;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import java.time.LocalDate;
@@ -23,6 +26,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 /**
  * Verifica a disputa entre duas instancias independentes do servico.
@@ -66,6 +71,14 @@ class PostgresReservationConcurrencyTest {
             sala.setAtiva(true);
             sala.setTurnosDisponiveis(List.of("Matutino"));
             contextoA.getBean(SalaRepository.class).saveAndFlush(sala);
+            Usuario admin = new Usuario();
+            admin.setId(97000L);
+            admin.setNome("Administrador concorrencia");
+            admin.setEmail("admin.concorrencia@edu.df.senac.br");
+            admin.setSenha("Senha.Integracao.123");
+            admin.setPerfil(Perfil.ADMIN);
+            admin.setUnidadeId(sala.getUnidadeId());
+            contextoA.getBean(UsuarioRepository.class).saveAndFlush(admin);
 
             ReservaRequest request = new ReservaRequest(
                     sala.getId(), null, "Matutino", Set.of("seg"),
@@ -97,15 +110,21 @@ class PostgresReservationConcurrencyTest {
     }
 
     private boolean executar(ReservaService service, ReservaRequest request,
-                             CountDownLatch inicio) {
+            CountDownLatch inicio) {
         try {
             inicio.await(10, TimeUnit.SECONDS);
+            var autenticacao = new TestingAuthenticationToken(
+                    "admin.concorrencia@edu.df.senac.br", "n/a", "ROLE_ADMIN");
+            autenticacao.setDetails(java.util.Map.of("userId", 97000L));
+            SecurityContextHolder.getContext().setAuthentication(autenticacao);
             service.criar(request);
             return true;
         } catch (RegraDeNegocioException ex) {
             return false;
         } catch (Exception ex) {
             throw new IllegalStateException("Falha na operacao concorrente", ex);
+        } finally {
+            SecurityContextHolder.clearContext();
         }
     }
 

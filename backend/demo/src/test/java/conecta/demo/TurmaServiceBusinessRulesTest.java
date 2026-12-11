@@ -9,10 +9,14 @@ import conecta.demo.repository.TurmaRepository;
 import conecta.demo.repository.UnidadeRepository;
 import conecta.demo.repository.UsuarioRepository;
 import conecta.demo.service.TurmaService;
+import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.when;
@@ -37,10 +41,23 @@ class TurmaServiceBusinessRulesTest {
         instrutor.setId(2L);
         instrutor.setPerfil(Perfil.INSTRUTOR);
         instrutor.setUnidadeId(2L);
+        Usuario coordenador = new Usuario();
+        coordenador.setId(3L);
+        coordenador.setPerfil(Perfil.COORDENADOR);
+        coordenador.setUnidadeId(1L);
         when(unidades.existsById(1L)).thenReturn(true);
         when(usuarios.findById(2L)).thenReturn(java.util.Optional.of(instrutor));
+        when(usuarios.findById(3L)).thenReturn(Optional.of(coordenador));
 
         TurmaService service = new TurmaService(turmas, unidades, usuarios, reservas);
-        assertThrows(RegraDeNegocioException.class, () -> service.criar(turma));
+        var autenticacao = new TestingAuthenticationToken(
+                "coord@senac.test", "n/a", "ROLE_COORDENADOR");
+        autenticacao.setDetails(Map.of("userId", 3L));
+        SecurityContextHolder.getContext().setAuthentication(autenticacao);
+        try {
+            assertThrows(RegraDeNegocioException.class, () -> service.criar(turma));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 }

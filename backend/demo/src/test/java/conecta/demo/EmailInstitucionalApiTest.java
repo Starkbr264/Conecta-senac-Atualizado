@@ -42,6 +42,17 @@ class EmailInstitucionalApiTest {
 
     @BeforeEach
     void autenticarAdmin() {
+        Usuario admin = usuarios.findById(1L).orElseGet(Usuario::new);
+        boolean precisaSalvar = admin.getId() == null || admin.getPerfil() != Perfil.ADMIN;
+        admin.setId(1L);
+        admin.setNome("Administrador de teste");
+        admin.setEmail("admin@senac.test");
+        admin.setSenha("$2a$10$hash");
+        admin.setPerfil(Perfil.ADMIN);
+        admin.setUnidadeId(1001L);
+        if (precisaSalvar) {
+            usuarios.saveAndFlush(admin);
+        }
         var autenticacao = new TestingAuthenticationToken(
                 "admin@senac.test", "n/a", "ROLE_ADMIN");
         autenticacao.setDetails(java.util.Map.of("userId", 1L));

@@ -2,7 +2,9 @@ package conecta.demo.service;
 
 import conecta.demo.dto.LoginRequest;
 import conecta.demo.dto.UsuarioResponse;
+import conecta.demo.exception.AcessoNegadoException;
 import conecta.demo.model.Sessao;
+import conecta.demo.model.Perfil;
 import conecta.demo.repository.SessaoRepository;
 import conecta.demo.security.JwtService;
 import java.util.Map;
@@ -26,11 +28,14 @@ public class AuthService {
     private final UsuarioService usuarios;
     private final SessaoRepository sessoes;
     private final JwtService jwt;
+    private final UsuarioAtual usuarioAtual;
 
-    public AuthService(UsuarioService usuarios, SessaoRepository sessoes, JwtService jwt) {
+    public AuthService(UsuarioService usuarios, SessaoRepository sessoes, JwtService jwt,
+                       UsuarioAtual usuarioAtual) {
         this.usuarios = usuarios;
         this.sessoes = sessoes;
         this.jwt = jwt;
+        this.usuarioAtual = usuarioAtual;
     }
 
     /**
@@ -50,6 +55,7 @@ public class AuthService {
      * @return o JSON da sessao ativa, ou {@code null} quando ninguem esta logado.
      */
     public Object sessaoAtual() {
+        exigirAdministrador();
         return sessoes.findById(ID_SESSAO_UNICA).map(Sessao::getUsuarioJson).orElse(null);
     }
 
@@ -57,6 +63,7 @@ public class AuthService {
      * Grava (ou apaga, quando {@code usuarioJson} e {@code null}) a sessao global.
      */
     public void salvarSessao(String usuarioJson) {
+        exigirAdministrador();
         Sessao s = sessoes.findById(ID_SESSAO_UNICA).orElseGet(Sessao::new);
         s.setId(ID_SESSAO_UNICA);
         s.setUsuarioJson(usuarioJson);
@@ -66,5 +73,11 @@ public class AuthService {
     /** Encerra a sessao. */
     public void logout() {
         salvarSessao(null);
+    }
+
+    private void exigirAdministrador() {
+        if (usuarioAtual.obrigatorio().getPerfil() != Perfil.ADMIN) {
+            throw new AcessoNegadoException("Somente ADMIN pode acessar a sessao global");
+        }
     }
 }

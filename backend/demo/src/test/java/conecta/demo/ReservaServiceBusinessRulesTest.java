@@ -2,20 +2,28 @@ package conecta.demo;
 
 import conecta.demo.dto.ReservaRequest;
 import conecta.demo.exception.RegraDeNegocioException;
+import conecta.demo.model.Perfil;
 import conecta.demo.model.Reserva;
 import conecta.demo.model.Sala;
+import conecta.demo.model.Usuario;
 import conecta.demo.repository.ReservaRepository;
 import conecta.demo.repository.SalaRepository;
 import conecta.demo.repository.TurmaRepository;
+import conecta.demo.repository.UsuarioRepository;
 import conecta.demo.service.ReservaService;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,11 +36,26 @@ class ReservaServiceBusinessRulesTest {
     @Mock ReservaRepository reservas;
     @Mock SalaRepository salas;
     @Mock TurmaRepository turmas;
+    @Mock UsuarioRepository usuarios;
     private ReservaService service;
 
     @BeforeEach
     void setUp() {
-        service = new ReservaService(reservas, salas, turmas);
+        Usuario coordenador = new Usuario();
+        coordenador.setId(3L);
+        coordenador.setPerfil(Perfil.COORDENADOR);
+        coordenador.setUnidadeId(1L);
+        when(usuarios.findById(3L)).thenReturn(Optional.of(coordenador));
+        var autenticacao = new TestingAuthenticationToken(
+                "coord@senac.test", "n/a", "ROLE_COORDENADOR");
+        autenticacao.setDetails(Map.of("userId", 3L));
+        SecurityContextHolder.getContext().setAuthentication(autenticacao);
+        service = new ReservaService(reservas, salas, turmas, null, usuarios, null);
+    }
+
+    @AfterEach
+    void limparAutenticacao() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test

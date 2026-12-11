@@ -2,8 +2,10 @@ package conecta.demo;
 
 import conecta.demo.dto.RespostaSolicitacaoRequest;
 import conecta.demo.dto.SolicitacaoRequest;
+import conecta.demo.exception.AcessoNegadoException;
 import conecta.demo.exception.RegraDeNegocioException;
 import conecta.demo.model.Notificacao;
+import conecta.demo.model.Perfil;
 import conecta.demo.model.Sala;
 import conecta.demo.model.Solicitacao;
 import conecta.demo.model.StatusSolicitacao;
@@ -15,7 +17,9 @@ import conecta.demo.repository.SolicitacaoRepository;
 import conecta.demo.repository.TurmaRepository;
 import conecta.demo.repository.UsuarioRepository;
 import conecta.demo.service.ReservaService;
+import conecta.demo.service.SolicitacaoExpiracaoService;
 import conecta.demo.service.SolicitacaoService;
+import conecta.demo.service.UsuarioAtual;
 import java.util.List;
 import java.util.Set;
 import java.time.Clock;
@@ -24,18 +28,26 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Map;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -55,6 +67,7 @@ class SolicitacaoServiceTest {
     private static final Long SALA_ID = 10L;
     private static final Long INSTRUTOR_ID = 20L;
     private static final Long SOLICITACAO_ID = 30L;
+    private static final Long AUTENTICADO_ID = 99L;
 
     @Mock
     private SolicitacaoRepository solicitacoes;
@@ -73,9 +86,20 @@ class SolicitacaoServiceTest {
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.clearContext();
+        Usuario coordenador = usuarioAutenticado(
+                AUTENTICADO_ID, Perfil.COORDENADOR, UNIDADE_OK);
+        lenient().when(usuarios.findById(AUTENTICADO_ID))
+                .thenReturn(Optional.of(coordenador));
+        autenticar(AUTENTICADO_ID, "ROLE_COORDENADOR");
         var temporal = temporalAt("2026-08-01T09:00");
         service = new SolicitacaoService(solicitacoes, salas, usuarios, reservas, notificacoes,
                 null, turmas, null, temporal);
+    }
+
+    @AfterEach
+    void limparAutenticacao() {
+        SecurityContextHolder.clearContext();
     }
 
     private conecta.demo.service.SolicitacaoTemporalService temporalAt(String localDateTime) {
@@ -217,6 +241,65 @@ class SolicitacaoServiceTest {
     }
 
     @Test
+    @DisplayName("Criar: INSTRUTOR autenticado emite coletiva apos salvar")
+    void criarInstrutorEmiteColetivaAposSalvar() {
+        Usuario instrutor = usuarioAutenticado(INSTRUTOR_ID, Perfil.INSTRUTOR, UNIDADE_OK);
+        instrutor.setNome("Instrutor Teste");
+        stubUsuarioAutenticado(instrutor);
+        autenticar(INSTRUTOR_ID, "ROLE_INSTRUTOR");
+        Sala sala = salaDaUnidade(UNIDADE_OK);
+        sala.setNome("Laboratorio Teste");
+        when(salas.findById(SALA_ID)).thenReturn(Optional.of(sala));
+        when(usuarios.findById(INSTRUTOR_ID)).thenReturn(Optional.of(instrutor));
+        when(solicitacoes.findAll()).thenReturn(List.of());
+        when(solicitacoes.findByUnidadeId(UNIDADE_OK)).thenReturn(List.of());
+        when(notificacoes.findAll()).thenReturn(List.of());
+        when(solicitacoes.save(any(Solicitacao.class))).thenAnswer(inv -> {
+            Solicitacao s = inv.getArgument(0);
+            s.setId(SOLICITACAO_ID);
+            return s;
+        });
+
+        service.criar(request(UNIDADE_OK));
+
+        org.mockito.ArgumentCaptor<Notificacao> captor =
+                org.mockito.ArgumentCaptor.forClass(Notificacao.class);
+        verify(notificacoes).save(captor.capture());
+        assertEquals(null, captor.getValue().getParaId());
+        assertEquals("coordenador", captor.getValue().getParaPerfil());
+        assertEquals(UNIDADE_OK, captor.getValue().getUnidadeId());
+        assertEquals(false, captor.getValue().isLida());
+    }
+
+    @Test
+    @DisplayName("Criar: rejeita impersonacao antes de persistir ou notificar")
+    void criarInstrutorEmNomeDeOutroFalhaAntesDaPersistencia() {
+        Usuario autenticado = usuarioAutenticado(AUTENTICADO_ID, Perfil.INSTRUTOR, UNIDADE_OK);
+        stubUsuarioAutenticado(autenticado);
+        autenticar(AUTENTICADO_ID, "ROLE_INSTRUTOR");
+        when(salas.findById(SALA_ID)).thenReturn(Optional.of(salaDaUnidade(UNIDADE_OK)));
+        when(usuarios.findById(INSTRUTOR_ID)).thenReturn(Optional.of(instrutorDaUnidade(UNIDADE_OK)));
+
+        assertThrows(AcessoNegadoException.class, () -> service.criar(request(UNIDADE_OK)));
+
+        verify(solicitacoes, never()).save(any());
+        verify(notificacoes, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Criar: INSTRUTOR sem unidade nao emite coletiva")
+    void criarInstrutorSemUnidadeNaoEmite() {
+        Usuario instrutor = usuarioAutenticado(INSTRUTOR_ID, Perfil.INSTRUTOR, null);
+        stubUsuarioAutenticado(instrutor);
+        autenticar(INSTRUTOR_ID, "ROLE_INSTRUTOR");
+        Solicitacao salva = solicitacao(StatusSolicitacao.PENDENTE);
+        salva.setInstrutorId(INSTRUTOR_ID);
+
+        assertThrows(AcessoNegadoException.class, () -> service.notificarNovaSolicitacao(salva));
+        verify(notificacoes, never()).save(any());
+    }
+
+    @Test
     @DisplayName("Criar: sala inexistente lanca 404")
     void criarComSalaInexistenteFalha() {
         when(salas.findById(SALA_ID)).thenReturn(Optional.empty());
@@ -226,12 +309,13 @@ class SolicitacaoServiceTest {
     }
 
     @Test
-    @DisplayName("Listar: sem filtros usa findAll()")
-    void listarSemFiltroUsaFindAll() {
-        when(solicitacoes.findAll()).thenReturn(List.of());
+    @DisplayName("Listar: COORDENADOR sem filtros usa a propria unidade, nunca findAll()")
+    void listarSemFiltroUsaUnidadeDoCoordenador() {
+        when(solicitacoes.findByUnidadeId(UNIDADE_OK)).thenReturn(List.of());
 
         assertEquals(List.of(), service.listar(null, null));
-        verify(solicitacoes).findAll();
+        verify(solicitacoes).findByUnidadeId(UNIDADE_OK);
+        verify(solicitacoes, never()).findAll();
     }
 
     @Test
@@ -245,13 +329,187 @@ class SolicitacaoServiceTest {
     }
 
     @Test
-    @DisplayName("Listar: com instrutorId usa findByInstrutorId")
-    void listarComInstrutorUsaFindByInstrutorId() {
-        when(solicitacoes.findByInstrutorId(INSTRUTOR_ID)).thenReturn(List.of());
+    @DisplayName("Listar: COORDENADOR com instrutorId combina unidade e instrutor")
+    void listarComInstrutorCombinaUnidadeEInstrutor() {
+        when(solicitacoes.findByUnidadeIdAndInstrutorId(UNIDADE_OK, INSTRUTOR_ID)).thenReturn(List.of());
 
         service.listar(null, INSTRUTOR_ID);
 
-        verify(solicitacoes).findByInstrutorId(INSTRUTOR_ID);
+        verify(solicitacoes).findByUnidadeIdAndInstrutorId(UNIDADE_OK, INSTRUTOR_ID);
+        verify(solicitacoes, never()).findByInstrutorId(INSTRUTOR_ID);
+        verify(solicitacoes, never()).findAll();
+    }
+
+    @Test
+    @DisplayName("Listar: ADMIN consulta duas unidades e filtra por instrutor")
+    void listarAdminGlobalEFiltraPorInstrutor() {
+        Usuario admin = usuarioAutenticado(98L, Perfil.ADMIN, 2L);
+        stubUsuarioAutenticado(admin);
+        autenticar(admin.getId(), "ROLE_ADMIN");
+        Solicitacao unidade1 = solicitacao(StatusSolicitacao.PENDENTE);
+        Solicitacao unidade2 = solicitacao(StatusSolicitacao.PENDENTE);
+        unidade2.setId(31L);
+        unidade2.setUnidadeId(2L);
+        when(solicitacoes.findAll()).thenReturn(List.of(unidade1, unidade2));
+        when(solicitacoes.findByInstrutorId(INSTRUTOR_ID)).thenReturn(List.of(unidade1));
+        when(solicitacoes.findByUnidadeId(2L)).thenReturn(List.of(unidade2));
+
+        assertEquals(List.of(unidade1, unidade2), service.listar(null, null));
+        verify(solicitacoes).findAll();
+        assertEquals(List.of(unidade1), service.listar(null, INSTRUTOR_ID));
+        assertEquals(List.of(unidade2), service.listar(2L, null));
+    }
+
+    @Test
+    @DisplayName("Listar: COORDENADOR e RECEPCAO ficam restritos a propria unidade")
+    void listarCoordenadorERecepcaoRestritosAUnidade() {
+        for (Perfil perfil : List.of(Perfil.COORDENADOR, Perfil.RECEPCAO)) {
+            clearInvocations(solicitacoes);
+            Usuario usuario = usuarioAutenticado(AUTENTICADO_ID, perfil, UNIDADE_OK);
+            stubUsuarioAutenticado(usuario);
+            autenticar(usuario.getId(), "ROLE_" + perfil.name());
+            Solicitacao solicitacao = solicitacao(StatusSolicitacao.PENDENTE);
+            when(solicitacoes.findByUnidadeId(UNIDADE_OK)).thenReturn(List.of(solicitacao));
+            when(solicitacoes.findByUnidadeIdAndInstrutorId(UNIDADE_OK, INSTRUTOR_ID))
+                    .thenReturn(List.of(solicitacao));
+
+            assertEquals(List.of(solicitacao), service.listar(null, null));
+            assertEquals(List.of(solicitacao), service.listar(UNIDADE_OK, null));
+            assertEquals(List.of(solicitacao), service.listar(null, INSTRUTOR_ID));
+            assertThrows(AcessoNegadoException.class, () -> service.listar(2L, null));
+            assertThrows(AcessoNegadoException.class, () -> service.listar(999L, null));
+
+            verify(solicitacoes, times(2)).findByUnidadeId(UNIDADE_OK);
+            verify(solicitacoes).findByUnidadeIdAndInstrutorId(UNIDADE_OK, INSTRUTOR_ID);
+            verify(solicitacoes, never()).findAll();
+            verify(solicitacoes, never()).findByInstrutorId(INSTRUTOR_ID);
+        }
+    }
+
+    @Test
+    @DisplayName("Listar: INSTRUTOR ve somente as proprias solicitacoes")
+    void listarInstrutorSomenteProprias() {
+        Usuario instrutor = usuarioAutenticado(INSTRUTOR_ID, Perfil.INSTRUTOR, UNIDADE_OK);
+        stubUsuarioAutenticado(instrutor);
+        autenticar(instrutor.getId(), "ROLE_INSTRUTOR");
+        Solicitacao propria = solicitacao(StatusSolicitacao.PENDENTE);
+        when(solicitacoes.findByUnidadeIdAndInstrutorId(UNIDADE_OK, INSTRUTOR_ID))
+                .thenReturn(List.of(propria));
+
+        assertEquals(List.of(propria), service.listar(null, null));
+        assertEquals(List.of(propria), service.listar(UNIDADE_OK, INSTRUTOR_ID));
+        assertThrows(AcessoNegadoException.class, () -> service.listar(null, 21L));
+        assertThrows(AcessoNegadoException.class, () -> service.listar(2L, null));
+        assertThrows(AcessoNegadoException.class, () -> service.listar(2L, INSTRUTOR_ID));
+
+        verify(solicitacoes, times(2)).findByUnidadeIdAndInstrutorId(UNIDADE_OK, INSTRUTOR_ID);
+        verify(solicitacoes, never()).findAll();
+        verify(solicitacoes, never()).findByUnidadeId(UNIDADE_OK);
+        verify(solicitacoes, never()).findByInstrutorId(any());
+    }
+
+    @Test
+    @DisplayName("Listar/buscar: nao-ADMIN sem unidade e negado sem consultar o repository")
+    void naoAdminSemUnidadeNegadoNaLeitura() {
+        for (Perfil perfil : List.of(Perfil.COORDENADOR, Perfil.INSTRUTOR, Perfil.RECEPCAO)) {
+            clearInvocations(solicitacoes);
+            Usuario usuario = usuarioAutenticado(97L, perfil, null);
+            stubUsuarioAutenticado(usuario);
+            autenticar(usuario.getId(), "ROLE_" + perfil.name());
+
+            assertThrows(AcessoNegadoException.class, () -> service.listar(null, null));
+            assertThrows(AcessoNegadoException.class, () -> service.listar(UNIDADE_OK, null));
+            assertThrows(AcessoNegadoException.class, () -> service.listar(null, INSTRUTOR_ID));
+            assertThrows(AcessoNegadoException.class, () -> service.buscar(SOLICITACAO_ID));
+
+            verify(solicitacoes, never()).findAll();
+            verify(solicitacoes, never()).findByUnidadeId(any());
+            verify(solicitacoes, never()).findByInstrutorId(any());
+            verify(solicitacoes, never()).findByUnidadeIdAndInstrutorId(any(), any());
+            verify(solicitacoes, never()).findById(anyLong());
+        }
+    }
+
+    @Test
+    @DisplayName("Buscar: respeita unidade para COORDENADOR/RECEPCAO e autoria para INSTRUTOR")
+    void buscarIndividualRespeitaEscopo() {
+        Solicitacao propria = solicitacao(StatusSolicitacao.PENDENTE);
+        Solicitacao outroInstrutor = solicitacao(StatusSolicitacao.PENDENTE);
+        outroInstrutor.setId(31L);
+        outroInstrutor.setInstrutorId(21L);
+        Solicitacao outraUnidade = solicitacao(StatusSolicitacao.PENDENTE);
+        outraUnidade.setId(32L);
+        outraUnidade.setUnidadeId(2L);
+        when(solicitacoes.findById(SOLICITACAO_ID)).thenReturn(Optional.of(propria));
+        when(solicitacoes.findById(31L)).thenReturn(Optional.of(outroInstrutor));
+        when(solicitacoes.findById(32L)).thenReturn(Optional.of(outraUnidade));
+        when(solicitacoes.findById(999L)).thenReturn(Optional.empty());
+
+        // Fixture padrao: COORDENADOR da unidade 1.
+        assertEquals(SOLICITACAO_ID, service.buscar(SOLICITACAO_ID).getId());
+        assertEquals(31L, service.buscar(31L).getId());
+        assertThrows(AcessoNegadoException.class, () -> service.buscar(32L));
+        assertThrows(conecta.demo.exception.RecursoNaoEncontradoException.class, () -> service.buscar(999L));
+
+        Usuario recepcao = usuarioAutenticado(96L, Perfil.RECEPCAO, UNIDADE_OK);
+        stubUsuarioAutenticado(recepcao);
+        autenticar(recepcao.getId(), "ROLE_RECEPCAO");
+        assertEquals(31L, service.buscar(31L).getId());
+        assertThrows(AcessoNegadoException.class, () -> service.buscar(32L));
+
+        Usuario instrutor = usuarioAutenticado(INSTRUTOR_ID, Perfil.INSTRUTOR, UNIDADE_OK);
+        stubUsuarioAutenticado(instrutor);
+        autenticar(instrutor.getId(), "ROLE_INSTRUTOR");
+        assertEquals(SOLICITACAO_ID, service.buscar(SOLICITACAO_ID).getId());
+        assertThrows(AcessoNegadoException.class, () -> service.buscar(31L));
+        assertThrows(AcessoNegadoException.class, () -> service.buscar(32L));
+
+        Usuario admin = usuarioAutenticado(98L, Perfil.ADMIN, 2L);
+        stubUsuarioAutenticado(admin);
+        autenticar(admin.getId(), "ROLE_ADMIN");
+        assertEquals(32L, service.buscar(32L).getId());
+    }
+
+    @Test
+    @DisplayName("Leitura: autorizacao antecede a expiracao e nao-ADMIN expira somente o escopo")
+    void autorizacaoAntecedeExpiracao() {
+        SolicitacaoExpiracaoService expiracao = mock(SolicitacaoExpiracaoService.class);
+        SolicitacaoService serviceComExpiracao = serviceComExpiracao(expiracao);
+
+        Usuario instrutor = usuarioAutenticado(INSTRUTOR_ID, Perfil.INSTRUTOR, UNIDADE_OK);
+        stubUsuarioAutenticado(instrutor);
+        autenticar(instrutor.getId(), "ROLE_INSTRUTOR");
+        Solicitacao deOutro = solicitacao(StatusSolicitacao.PENDENTE);
+        deOutro.setInstrutorId(21L);
+        when(solicitacoes.findById(SOLICITACAO_ID)).thenReturn(Optional.of(deOutro));
+
+        assertThrows(AcessoNegadoException.class, () -> serviceComExpiracao.buscar(SOLICITACAO_ID));
+        assertThrows(AcessoNegadoException.class, () -> serviceComExpiracao.listar(null, 21L));
+        verify(expiracao, never()).expirarVencidas();
+        verify(expiracao, never()).expirarSeVencida(any());
+
+        Usuario coordenador = usuarioAutenticado(AUTENTICADO_ID, Perfil.COORDENADOR, UNIDADE_OK);
+        stubUsuarioAutenticado(coordenador);
+        autenticar(coordenador.getId(), "ROLE_COORDENADOR");
+        Solicitacao escopada = solicitacao(StatusSolicitacao.PENDENTE);
+        when(solicitacoes.findByUnidadeId(UNIDADE_OK)).thenReturn(List.of(escopada));
+        serviceComExpiracao.listar(null, null);
+        verify(expiracao, times(1)).expirarSeVencida(escopada);
+        verify(expiracao, never()).expirarVencidas();
+
+        clearInvocations(expiracao);
+        Usuario admin = usuarioAutenticado(98L, Perfil.ADMIN, UNIDADE_OK);
+        stubUsuarioAutenticado(admin);
+        autenticar(admin.getId(), "ROLE_ADMIN");
+        when(solicitacoes.findAll()).thenReturn(List.of(escopada));
+        serviceComExpiracao.listar(null, null);
+        verify(expiracao, times(1)).expirarVencidas();
+        verify(expiracao, never()).expirarSeVencida(any());
+    }
+
+    private SolicitacaoService serviceComExpiracao(SolicitacaoExpiracaoService expiracao) {
+        return new SolicitacaoService(solicitacoes, salas, usuarios, reservas, notificacoes,
+                null, turmas, null, temporalAt("2026-08-01T09:00"), expiracao, new UsuarioAtual(usuarios));
     }
 
     @Test
@@ -385,6 +643,105 @@ class SolicitacaoServiceTest {
         verify(notificacoes).save(captor.capture());
         assertEquals(INSTRUTOR_ID, captor.getValue().getParaId());
         assertEquals("instrutor", captor.getValue().getParaPerfil());
+    }
+
+    @Test
+    @DisplayName("Responder: sem identidade autenticada nega a operacao")
+    void responderSemIdentidadeNegaOperacao() {
+        SecurityContextHolder.clearContext();
+        Solicitacao pendente = solicitacao(StatusSolicitacao.PENDENTE);
+        when(solicitacoes.findById(SOLICITACAO_ID)).thenReturn(Optional.of(pendente));
+
+        assertThrows(AcessoNegadoException.class,
+                () -> service.responder(SOLICITACAO_ID, new RespostaSolicitacaoRequest("recusar", "x")));
+        verify(solicitacoes, never()).save(any());
+        verify(reservas, never()).criar(any());
+    }
+
+    @Test
+    @DisplayName("Responder: usuario autenticado inexistente nega a operacao")
+    void responderComUsuarioInexistenteNegaOperacao() {
+        Long usuarioId = 999999L;
+        lenient().when(usuarios.findById(usuarioId)).thenReturn(Optional.empty());
+        autenticar(usuarioId, "ROLE_COORDENADOR");
+        Solicitacao pendente = solicitacao(StatusSolicitacao.PENDENTE);
+        when(solicitacoes.findById(SOLICITACAO_ID)).thenReturn(Optional.of(pendente));
+
+        assertThrows(AcessoNegadoException.class,
+                () -> service.responder(SOLICITACAO_ID, new RespostaSolicitacaoRequest("recusar", "x")));
+        verify(solicitacoes, never()).save(any());
+        verify(reservas, never()).criar(any());
+    }
+
+    @Test
+    @DisplayName("Responder: ADMIN valido mantem acesso global")
+    void responderAdminValidoMantemAcessoGlobal() {
+        Usuario admin = usuarioAutenticado(98L, Perfil.ADMIN, 2L);
+        stubUsuarioAutenticado(admin);
+        autenticar(admin.getId(), "ROLE_ADMIN");
+        Solicitacao pendente = solicitacao(StatusSolicitacao.PENDENTE);
+        pendente.setUnidadeId(99L);
+        when(solicitacoes.findById(SOLICITACAO_ID)).thenReturn(Optional.of(pendente));
+        when(solicitacoes.save(any(Solicitacao.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(notificacoes.findAll()).thenReturn(List.of());
+
+        service.responder(SOLICITACAO_ID, new RespostaSolicitacaoRequest("recusar", "x"));
+
+        assertEquals(StatusSolicitacao.RECUSADA, pendente.getStatus());
+        verify(solicitacoes).save(pendente);
+    }
+
+    @Test
+    @DisplayName("Responder: COORDENADOR sem unidade nega a operacao")
+    void responderCoordenadorSemUnidadeNegaOperacao() {
+        Usuario coordenador = usuarioAutenticado(97L, Perfil.COORDENADOR, null);
+        stubUsuarioAutenticado(coordenador);
+        autenticar(coordenador.getId(), "ROLE_COORDENADOR");
+        Solicitacao pendente = solicitacao(StatusSolicitacao.PENDENTE);
+        when(solicitacoes.findById(SOLICITACAO_ID)).thenReturn(Optional.of(pendente));
+
+        assertThrows(AcessoNegadoException.class,
+                () -> service.responder(SOLICITACAO_ID, new RespostaSolicitacaoRequest("recusar", "x")));
+        verify(solicitacoes, never()).save(any());
+        verify(reservas, never()).criar(any());
+    }
+
+    @Test
+    @DisplayName("Responder: perfil ausente no banco nega a operacao")
+    void responderComPerfilAusenteNegaOperacao() {
+        Usuario semPerfil = usuarioAutenticado(96L, null, UNIDADE_OK);
+        stubUsuarioAutenticado(semPerfil);
+        autenticar(semPerfil.getId(), "ROLE_COORDENADOR");
+        Solicitacao pendente = solicitacao(StatusSolicitacao.PENDENTE);
+        when(solicitacoes.findById(SOLICITACAO_ID)).thenReturn(Optional.of(pendente));
+
+        assertThrows(AcessoNegadoException.class,
+                () -> service.responder(SOLICITACAO_ID, new RespostaSolicitacaoRequest("recusar", "x")));
+        verify(solicitacoes, never()).save(any());
+        verify(reservas, never()).criar(any());
+    }
+
+    private void autenticar(Long userId, String authority) {
+        var autenticacao = new TestingAuthenticationToken(
+                "autenticado@senac.test", "n/a", authority);
+        autenticacao.setDetails(Map.of("userId", userId));
+        SecurityContextHolder.getContext().setAuthentication(autenticacao);
+    }
+
+    private Usuario usuarioAutenticado(Long id, Perfil perfil, Long unidadeId) {
+        Usuario usuario = new Usuario();
+        usuario.setId(id);
+        usuario.setNome("Usuario autenticado");
+        usuario.setEmail("autenticado." + id + "@senac.test");
+        usuario.setSenha("$2a$10$hash");
+        usuario.setPerfil(perfil);
+        usuario.setUnidadeId(unidadeId);
+        return usuario;
+    }
+
+    private void stubUsuarioAutenticado(Usuario usuario) {
+        lenient().when(usuarios.findById(usuario.getId()))
+                .thenReturn(Optional.of(usuario));
     }
 
     private Solicitacao solicitacao(StatusSolicitacao status) {

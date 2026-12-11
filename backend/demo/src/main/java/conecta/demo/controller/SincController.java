@@ -3,6 +3,7 @@ package conecta.demo.controller;
 import conecta.demo.service.AuthService;
 import conecta.demo.service.SincService;
 import java.util.Map;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -45,11 +46,13 @@ public class SincController {
         return sinc.resetar();
     }
 
+    @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/sessao")
     public ResponseEntity<?> sessao() {
         return ResponseEntity.ok(auth.sessaoAtual());
     }
 
+    @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/sessao")
     public Map<String, Object> gravarSessao(@RequestBody(required = false) Map<String, Object> corpo) {
         Object valor = corpo == null ? null : corpo.get("sessao");
@@ -58,8 +61,8 @@ public class SincController {
     }
 
     @PostMapping("/logout")
-    public Map<String, Object> logout() {
-        auth.logout();
-        return Map.of("ok", true);
+    public ResponseEntity<Map<String, String>> logout() {
+        return ResponseEntity.status(HttpStatus.GONE)
+                .body(Map.of("erro", "Logout individual e realizado localmente pelo cliente"));
     }
 }

@@ -1,5 +1,6 @@
 package conecta.demo.service;
 
+import conecta.demo.exception.AcessoNegadoException;
 import conecta.demo.exception.RegraDeNegocioException;
 import conecta.demo.exception.RecursoNaoEncontradoException;
 import conecta.demo.model.Turma;
@@ -21,33 +22,54 @@ public class TurmaService {
     private final UsuarioRepository usuarios;
     private final ReservaRepository reservas;
     private final IdAllocatorService ids;
+    private final UsuarioAtual usuarioAtual;
 
     @org.springframework.beans.factory.annotation.Autowired
     public TurmaService(TurmaRepository turmas, UnidadeRepository unidades, UsuarioRepository usuarios,
+                        ReservaRepository reservas, UsuarioAtual usuarioAtual) {
+        this(turmas, unidades, usuarios, reservas, null, usuarioAtual);
+    }
+
+    public TurmaService(TurmaRepository turmas, UnidadeRepository unidades, UsuarioRepository usuarios,
                         ReservaRepository reservas) {
-        this(turmas, unidades, usuarios, reservas, null);
+        this(turmas, unidades, usuarios, reservas, null, new UsuarioAtual(usuarios));
     }
 
     public TurmaService(TurmaRepository turmas, UnidadeRepository unidades, UsuarioRepository usuarios,
                         ReservaRepository reservas, IdAllocatorService ids) {
+        this(turmas, unidades, usuarios, reservas, ids, new UsuarioAtual(usuarios));
+    }
+
+    public TurmaService(TurmaRepository turmas, UnidadeRepository unidades, UsuarioRepository usuarios,
+                        ReservaRepository reservas, IdAllocatorService ids, UsuarioAtual usuarioAtual) {
         this.turmas = turmas;
         this.unidades = unidades;
         this.usuarios = usuarios;
         this.reservas = reservas;
         this.ids = ids;
+        this.usuarioAtual = usuarioAtual != null ? usuarioAtual : new UsuarioAtual(usuarios);
     }
 
     @Transactional(readOnly = true)
     public List<Turma> listar(Long unidadeId) {
-        return unidadeId == null ? turmas.findAll() : turmas.findByUnidadeId(unidadeId);
+        return usuarioAtual.escopoLeitura(unidadeId)
+                .map(turmas::findByUnidadeId)
+                .orElseGet(turmas::findAll);
     }
 
     @Transactional(readOnly = true)
     public Turma buscar(Long id) {
+        Turma turma = carregar(id);
+        usuarioAtual.exigirLeituraNaUnidade(turma.getUnidadeId());
+        return turma;
+    }
+
+    private Turma carregar(Long id) {
         return turmas.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Turma", id));
     }
 
     public Turma criar(Turma turma) {
+        exigirUnidadeDeDestino(turma.getUnidadeId());
         validar(turma, null);
         turma.setId(proximoId());
         return turmas.save(turma);
@@ -64,7 +86,10 @@ public class TurmaService {
     }
 
     public Turma atualizar(Long id, Turma entrada) {
-        Turma atual = buscar(id);
+        Turma atual = carregar(id);
+        Usuario usuario = usuarioAtualObrigatorio();
+        exigirUnidadeDoRegistro(usuario, atual.getUnidadeId());
+        exigirUnidadeDeDestino(usuario, entrada.getUnidadeId());
         validar(entrada, id);
         atual.setNome(entrada.getNome());
         atual.setCodigo(entrada.getCodigo());
@@ -78,9 +103,35 @@ public class TurmaService {
     }
 
     public void excluir(Long id) {
-        Turma turma = buscar(id);
+        Turma turma = carregar(id);
+        exigirUnidadeDoRegistro(usuarioAtualObrigatorio(), turma.getUnidadeId());
         reservas.deleteAll(reservas.findByTurmaId(id));
         turmas.delete(turma);
+    }
+
+    private Usuario usuarioAtualObrigatorio() {
+        return usuarioAtual.obrigatorio();
+    }
+
+    private void exigirUnidadeDeDestino(Long unidadeDestino) {
+        exigirUnidadeDeDestino(usuarioAtualObrigatorio(), unidadeDestino);
+    }
+
+    private void exigirUnidadeDeDestino(Usuario usuario, Long unidadeDestino) {
+        if (usuario.getPerfil() == Perfil.ADMIN) return;
+        if (unidadeDestino == null
+                || usuario.getUnidadeId() == null
+                || !usuario.getUnidadeId().equals(unidadeDestino)) {
+            throw new AcessoNegadoException("Nao e possivel escrever turmas de outras unidades");
+        }
+    }
+
+    private void exigirUnidadeDoRegistro(Usuario usuario, Long unidadeRegistro) {
+        if (usuario.getPerfil() == Perfil.ADMIN) return;
+        if (usuario.getUnidadeId() == null
+                || !usuario.getUnidadeId().equals(unidadeRegistro)) {
+            throw new AcessoNegadoException("Nao e possivel operar turmas de outras unidades");
+        }
     }
 
     private void validar(Turma turma, Long ignorarId) {

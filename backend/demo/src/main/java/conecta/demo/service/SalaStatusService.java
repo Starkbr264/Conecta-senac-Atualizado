@@ -1,9 +1,11 @@
 package conecta.demo.service;
 
 import conecta.demo.dto.SalaStatusResponse;
+import conecta.demo.model.Perfil;
 import conecta.demo.model.Reserva;
 import conecta.demo.model.Sala;
 import conecta.demo.model.Turma;
+import conecta.demo.model.Usuario;
 import conecta.demo.repository.ReservaRepository;
 import conecta.demo.repository.SalaRepository;
 import conecta.demo.repository.TurmaRepository;
@@ -55,15 +57,21 @@ public class SalaStatusService {
     }
 
     private Long unidadePermitida(Long solicitada) {
-        var usuario = usuarioAtual.buscar()
-                .orElseThrow(() -> new conecta.demo.exception.AcessoNegadoException("Usuario nao autenticado"));
-        if (usuario.getPerfil().name().equals("ADMIN")) {
-            return solicitada == null ? usuario.getUnidadeId() : solicitada;
+        Usuario atual = usuarioAtual.obrigatorio();
+        if (atual.getPerfil() == null) {
+            throw new conecta.demo.exception.AcessoNegadoException("Perfil nao autorizado para leitura");
         }
-        if (solicitada != null && !solicitada.equals(usuario.getUnidadeId())) {
-            throw new conecta.demo.exception.AcessoNegadoException("Acesso negado a outra unidade");
+        if (atual.getPerfil() == Perfil.ADMIN) {
+            if (solicitada != null) return solicitada;
+            // Contrato atual: ADMIN sem filtro consulta a propria unidade.
+            if (atual.getUnidadeId() == null) {
+                throw new conecta.demo.exception.AcessoNegadoException("Usuario autenticado nao possui unidade");
+            }
+            return atual.getUnidadeId();
         }
-        return usuario.getUnidadeId();
+        return usuarioAtual.escopoLeitura(solicitada)
+                .orElseThrow(() -> new conecta.demo.exception.AcessoNegadoException(
+                        "Usuario autenticado nao possui unidade"));
     }
 
     private SalaStatusResponse calcular(Sala sala, LocalDate inicio, LocalDate fim,

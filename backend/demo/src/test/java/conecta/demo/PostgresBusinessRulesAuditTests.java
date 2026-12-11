@@ -680,30 +680,46 @@ class PostgresBusinessRulesAuditTests {
     }
 
     @Test
-    void notificacaoCadastroValido() throws Exception {
-        ResultActions ra = admin(lote("criados", "notificacoes", List.of(obj(
+    void sincBloqueiaCriacaoGenericaNotificacaoMesmoComPayloadValido() throws Exception {
+        // Finalidade original (Etapa 3): comprovava cadastro valido de notificacao via /api/sinc.
+        // Contrato atual (2-C.7-B.1): criacao generica de notificacoes por sinc e proibida para todos
+        // os perfis, antes de qualquer validacao/persistencia de dominio.
+        String operacaoId = "pg-audit-notif-generica-valida";
+        Map<String, Object> corpo = lote("criados", "notificacoes", List.of(obj(
                 "id", 97070L, "tipo", "info", "titulo", "Notificacao Auditoria",
                 "msg", "Criada pelo teste da Etapa 3", "paraPerfil", "instrutor",
-                "paraId", 13L, "unidadeId", 1001L, "lida", false))));
-        ra.andExpect(status().isOk());
+                "paraId", 13L, "unidadeId", 1001L, "lida", false)));
+        corpo.put("operacaoId", operacaoId);
 
-        Long oficial = idOficial(ra, "notificacoes", 97070L);
-        assertThat(oficial).isNotNull();
-        assertThat(contar("SELECT count(*) FROM notificacoes WHERE id = ?", oficial)).isEqualTo(1);
+        admin(corpo)
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.erro")
+                        .value("Criacao generica de notificacoes nao e permitida por sincronizacao"));
+
+        // Nenhuma notificacao generica persistida e nenhuma operacao rejeitada registrada como sucesso.
+        assertThat(contar("SELECT count(*) FROM notificacoes WHERE id > 9004")).isZero();
+        assertThat(contar("SELECT count(*) FROM sinc_operacoes WHERE id = ?", operacaoId)).isZero();
     }
 
     @Test
-    void notificacaoDestinatarioDeOutraUnidade() throws Exception {
-        // destinatario 15 pertence a unidade 1002; notificacao declara 1001.
-        admin(lote("criados", "notificacoes", List.of(obj(
-                        "id", 97071L, "tipo", "aviso", "titulo", "Notificacao Cruzada",
-                        "msg", "Destinatario de outra unidade", "paraPerfil", "instrutor",
-                        "paraId", 15L, "unidadeId", 1001L))))
-                .andExpect(status().isConflict())
+    void sincBloqueiaCriacaoGenericaNotificacaoAntesDeValidarDestinatarioDeOutraUnidade() throws Exception {
+        // Finalidade original (Etapa 3): comprovava conflito de destinatario de outra unidade.
+        // Contrato atual (2-C.7-B.1): o bloqueio da criacao generica ocorre antes dessa validacao.
+        // A regra de destinatario/unidade continua coberta nos fluxos legitimos (servico/notificacoes de dominio).
+        String operacaoId = "pg-audit-notif-generica-unidade-cruzada";
+        Map<String, Object> corpo = lote("criados", "notificacoes", List.of(obj(
+                "id", 97071L, "tipo", "aviso", "titulo", "Notificacao Cruzada",
+                "msg", "Destinatario de outra unidade", "paraPerfil", "instrutor",
+                "paraId", 15L, "unidadeId", 1001L)));
+        corpo.put("operacaoId", operacaoId);
+
+        admin(corpo)
+                .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.erro")
-                        .value("Notificacao e usuario destinatario devem pertencer a mesma unidade"));
+                        .value("Criacao generica de notificacoes nao e permitida por sincronizacao"));
 
         assertThat(contar("SELECT count(*) FROM notificacoes WHERE id > 9004")).isZero();
+        assertThat(contar("SELECT count(*) FROM sinc_operacoes WHERE id = ?", operacaoId)).isZero();
     }
 
     // ==================================================================
@@ -728,10 +744,10 @@ class PostgresBusinessRulesAuditTests {
         sinc(null, "admin@senac.test",
                 lote("criados", "notificacoes", List.of(obj(
                         "id", 97080L, "tipo", "info", "titulo", "Sem perfil",
-                        "msg", "sem autoridade", "unidadeId", 1001L))))
+                         "msg", "sem autoridade", "unidadeId", 1001L))))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.erro")
-                        .value("Perfil nao autorizado para sincronizacao"));
+                        .value("JWT sem identidade de usuario verificavel"));
 
         assertThat(contar("SELECT count(*) FROM notificacoes WHERE id > 9004")).isZero();
     }
