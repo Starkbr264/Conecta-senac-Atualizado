@@ -138,6 +138,101 @@ public class SolicitacaoService {
         }
     }
 
+    /**
+     * Autoriza a autoria de uma solicitacao recebida pelo /api/sinc antes de
+     * qualquer mutacao da entidade persistida.
+     *
+     * <p>Para criacao, {@code persistida} e nula e a autoria e conferida
+     * somente contra o payload. Para atualizacao ou remocao, a autoria do
+     * registro persistido tambem precisa ser a do instrutor autenticado.
+     * Coordenadores e administradores mantem o escopo de unidade/global
+     * validado pelo {@code SincService}.
+     */
+    void validarAutoriaParaSincronizacao(Solicitacao persistida, Long instrutorId, Long unidadeId) {
+        Usuario atual = usuarioAtual.obrigatorio();
+        if (atual.getPerfil() != Perfil.INSTRUTOR) return;
+        if (persistida != null && !Objects.equals(atual.getId(), persistida.getInstrutorId())) {
+            throw new AcessoNegadoException("Instrutor so pode alterar solicitacao propria");
+        }
+        exigirAutoriaDoInstrutor(atual, instrutorId, unidadeId);
+    }
+
+    /**
+     * Impede que o sync seja usado como atalho para a decisao administrativa
+     * de uma solicitacao. Campos ausentes representam um delta sem alteracao;
+     * campos presentes precisam manter exatamente o valor persistido.
+     */
+    void validarCamposDecisoriosParaSincronizacao(
+            Solicitacao persistida, Map<String, Object> payload, boolean criacao) {
+        Usuario atual = usuarioAtual.obrigatorio();
+        if (atual.getPerfil() != Perfil.INSTRUTOR) return;
+
+        if (criacao) {
+            if (statusDoPayload(payload).isPresent()
+                    && statusDoPayload(payload).get() != StatusSolicitacao.PENDENTE) {
+                rejeitarDecisaoViaSync();
+            }
+            rejeitarValorInicial(payload, "resposta");
+            rejeitarValorInicial(payload, "respondidaEm");
+            rejeitarValorInicial(payload, "origemStatus");
+            rejeitarValorInicial(payload, "motivoStatus");
+            return;
+        }
+
+        if (persistida == null) return;
+        if (payload.containsKey("status")
+                && statusDoPayload(payload).orElse(StatusSolicitacao.PENDENTE) != persistida.getStatus()) {
+            rejeitarDecisaoViaSync();
+        }
+        verificarTextoDecisorio(payload, "resposta", persistida.getResposta());
+        verificarTextoDecisorio(payload, "origemStatus", persistida.getOrigemStatus());
+        verificarTextoDecisorio(payload, "motivoStatus", persistida.getMotivoStatus());
+        if (payload.containsKey("respondidaEm")) {
+            Instant recebido = instantDoPayload(payload.get("respondidaEm"));
+            if (!Objects.equals(recebido, persistida.getRespondidaEm())) {
+                rejeitarDecisaoViaSync();
+            }
+        }
+    }
+
+    private java.util.Optional<StatusSolicitacao> statusDoPayload(Map<String, Object> payload) {
+        Object valor = payload.get("status");
+        if (valor == null || valor.toString().isBlank()) {
+            return java.util.Optional.of(StatusSolicitacao.PENDENTE);
+        }
+        try {
+            return java.util.Optional.of(StatusSolicitacao.from(valor.toString()));
+        } catch (IllegalArgumentException ex) {
+            throw new AcessoNegadoException("Instrutor nao pode alterar campos decisorios via sync");
+        }
+    }
+
+    private void rejeitarValorInicial(Map<String, Object> payload, String campo) {
+        if (payload.containsKey(campo) && payload.get(campo) != null) {
+            rejeitarDecisaoViaSync();
+        }
+    }
+
+    private void verificarTextoDecisorio(Map<String, Object> payload, String campo, String persistido) {
+        if (payload.containsKey(campo)) {
+            String recebido = payload.get(campo) == null ? null : payload.get(campo).toString();
+            if (!Objects.equals(recebido, persistido)) rejeitarDecisaoViaSync();
+        }
+    }
+
+    private Instant instantDoPayload(Object valor) {
+        if (valor == null || valor.toString().isBlank()) return null;
+        try {
+            return Instant.parse(valor.toString());
+        } catch (RuntimeException ex) {
+            throw new AcessoNegadoException("Instrutor nao pode alterar campos decisorios via sync");
+        }
+    }
+
+    private void rejeitarDecisaoViaSync() {
+        throw new AcessoNegadoException("Instrutor nao pode alterar campos decisorios via sync");
+    }
+
     public List<Solicitacao> listar(Long unidadeId, Long instrutorId) {
         Usuario atual = exigirUsuarioLeitura();
         if (atual.getPerfil() == Perfil.ADMIN) {
