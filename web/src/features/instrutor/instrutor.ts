@@ -39,6 +39,8 @@ import {
   getTurmas,
   initDados,
   marcarTodasLidas,
+  SincronizacaoPendenteError,
+  ehRejeicaoDefinitiva,
   unidadePadrao,
   type NovaSolicitacao,
 } from '../../core/storage';
@@ -64,6 +66,42 @@ const TODOS_OS_TURNOS: Turno[] = ['Matutino', 'Vespertino', 'Noturno'];
 const DIAS_SEMANA: DiaSemana[] = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
 
 let sess: Sessao | null = null;
+
+export function feedbackErroCriacaoSolicitacao(
+  erro: unknown,
+): { mensagem: string; tipo: 'erro' | 'aviso' } {
+  if (erro instanceof SincronizacaoPendenteError) {
+    return {
+      mensagem: 'Solicitação mantida localmente, aguardando sincronização.',
+      tipo: 'aviso',
+    };
+  }
+  if (erro instanceof ErroApi && erro.status === 409) {
+    return { mensagem: erro.message, tipo: 'erro' };
+  }
+  if (erro instanceof ErroApi && erro.status === 401) {
+    return {
+      mensagem: 'Sua sessão expirou. Faça login novamente.',
+      tipo: 'erro',
+    };
+  }
+  if (erro instanceof ErroApi && erro.status === 403) {
+    return {
+      mensagem: 'Solicitação rejeitada pelo servidor. Verifique suas permissões e tente novamente.',
+      tipo: 'erro',
+    };
+  }
+  if (ehRejeicaoDefinitiva(erro)) {
+    return {
+      mensagem: 'Solicitação rejeitada pelo servidor. Revise os dados e tente novamente.',
+      tipo: 'erro',
+    };
+  }
+  return {
+    mensagem: 'Não foi possível enviar a Solicitação. Tente novamente.',
+    tipo: 'erro',
+  };
+}
 
 /** Unidade do instrutor logado (ou `null`). */
 function uid(): number | null {
@@ -731,7 +769,8 @@ export async function enviarSolic(): Promise<void> {
       await rdSalas();
       return;
     }
-    toast('Solicitação mantida localmente, aguardando sincronização.', 'aviso');
+    const feedback = feedbackErroCriacaoSolicitacao(erro);
+    toast(feedback.mensagem, feedback.tipo);
     return;
   }
 

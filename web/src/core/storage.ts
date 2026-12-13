@@ -108,6 +108,17 @@ export interface SyncPendente {
   estado?: 'pendente' | 'rejeitada';
   erro?: { status?: number; mensagem: string; em: string };
   payload: SyncPayload;
+  rollback?: {
+    colecao: 'solicitacoes';
+    id: string;
+    anterior: Solicitacao;
+    aplicado: Solicitacao;
+  } | {
+    colecao: 'reservas';
+    id: string;
+    indice: number;
+    anterior: Reserva;
+  };
 }
 
 export interface CacheIdentidade {
@@ -419,6 +430,10 @@ export async function withSyncQueueLock<T>(work: () => Promise<T>): Promise<T> {
 const REJEICOES_DEFINITIVAS = new Set([400, 401, 403, 404, 409, 422]);
 const K_QUARENTENA = K.syncQuarentena;
 
+export function ehRejeicaoDefinitiva(erro: unknown): erro is ErroApi {
+  return erro instanceof ErroApi && REJEICOES_DEFINITIVAS.has(erro.status);
+}
+
 function lerFilaSync(): void {
   try {
     const valor = localStorage.getItem(K.syncPendentes);
@@ -459,10 +474,22 @@ function payloadDaColecao(key: Colecao, tipo: 'criados' | 'alteracoes', item: un
   return { [tipo]: { [key]: [item] } } as SyncPayload;
 }
 
-function persist(key: Colecao, payload?: SyncPayload, entidade?: object): void {
+function clonar<T>(valor: T): T {
+  if (valor === undefined) return valor;
+  return JSON.parse(JSON.stringify(valor)) as T;
+}
+
+type RollbackPendente = NonNullable<SyncPendente['rollback']>;
+
+function persist(
+  key: Colecao,
+  payload?: SyncPayload,
+  entidade?: object,
+  rollback?: RollbackPendente,
+): void {
   salvarPrivado(key, CACHE[key]);
   const delta = payload ?? payloadDaColecao(key, 'alteracoes', CACHE[key][CACHE[key].length - 1]);
-  const promessa = enfileirar(delta);
+  const promessa = enfileirar(delta, rollback);
   if (entidade) syncPromises.set(entidade, promessa);
   void promessa.then((resultado) => {
     if (resultado.confirmado) {
@@ -510,6 +537,85 @@ function aplicarIdsOficiais(res: unknown): void {
   });
 }
 
+function mesmoValor(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function rollbackSolicitacaoRejeitada(op: SyncPendente): void {
+  const rollback = op.rollback;
+  if (!rollback || rollback.colecao !== 'solicitacoes') return;
+
+  const indiceFila = filaSync.findIndex((pendente) => pendente.operacaoId === op.operacaoId);
+  if (indiceFila < 0) return;
+  const indiceCache = CACHE.solicitacoes.findIndex(
+    (solicitacao) => String(solicitacao.id) === rollback.id,
+  );
+  if (indiceCache < 0) return;
+
+  const posteriores = filaSync
+    .slice(indiceFila + 1)
+    .filter((posterior) => posterior.estado !== 'rejeitada')
+    .filter((posterior) => {
+      if (posterior.rollback) return posterior.rollback.id === rollback.id;
+      return (posterior.payload.alteracoes?.solicitacoes ?? [])
+        .some((item) => item && String((item as Solicitacao).id) === rollback.id);
+    });
+
+  const atual = CACHE.solicitacoes[indiceCache];
+  if (!posteriores.length && !mesmoValor(atual, rollback.aplicado)) return;
+
+  let reconciliada = clonar(rollback.anterior);
+  for (const posterior of posteriores) {
+    if (
+      posterior.rollback?.colecao === 'solicitacoes'
+      && posterior.rollback.id === rollback.id
+    ) {
+      const antes = posterior.rollback.anterior as unknown as Record<string, unknown>;
+      const depois = posterior.rollback.aplicado as unknown as Record<string, unknown>;
+      const mutacao = { ...reconciliada } as unknown as Record<string, unknown>;
+      new Set([...Object.keys(antes), ...Object.keys(depois)]).forEach((campo) => {
+        if (!mesmoValor(antes[campo], depois[campo])) mutacao[campo] = clonar(depois[campo]);
+      });
+      reconciliada = mutacao as unknown as Solicitacao;
+      continue;
+    }
+    const item = (posterior.payload.alteracoes?.solicitacoes ?? [])
+      .find((candidato) => candidato && String((candidato as Solicitacao).id) === rollback.id);
+    if (item) reconciliada = { ...reconciliada, ...clonar(item as Solicitacao) };
+  }
+  CACHE.solicitacoes[indiceCache] = reconciliada;
+  salvarPrivado('solicitacoes', CACHE.solicitacoes);
+}
+
+function rollbackReservaExcluidaRejeitada(op: SyncPendente): void {
+  const rollback = op.rollback;
+  if (!rollback || rollback.colecao !== 'reservas') return;
+
+  const indiceFila = filaSync.findIndex((pendente) => pendente.operacaoId === op.operacaoId);
+  if (indiceFila < 0) return;
+  const posteriores = filaSync
+    .slice(indiceFila + 1)
+    .filter((posterior) => posterior.estado !== 'rejeitada')
+    .filter((posterior) => {
+      if (posterior.rollback?.colecao === 'reservas') {
+        return posterior.rollback.id === rollback.id;
+      }
+      const alterada = (posterior.payload.alteracoes?.reservas ?? [])
+        .some((item) => item && String((item as Reserva).id) === rollback.id);
+      const criada = (posterior.payload.criados?.reservas ?? [])
+        .some((item) => item && String((item as Reserva).id) === rollback.id);
+      const removida = (posterior.payload.remocoes?.reservas ?? [])
+        .includes(Number(rollback.id));
+      return alterada || criada || removida;
+    });
+  if (posteriores.length) return;
+  if (CACHE.reservas.some((reserva) => String(reserva.id) === rollback.id)) return;
+
+  const indice = Math.max(0, Math.min(rollback.indice, CACHE.reservas.length));
+  CACHE.reservas.splice(indice, 0, clonar(rollback.anterior));
+  salvarPrivado('reservas', CACHE.reservas);
+}
+
 async function flushPendentes(): Promise<SyncResult> {
   if (flushPromise) return flushPromise;
   flushPromise = withSyncQueueLock(async (): Promise<SyncResult> => {
@@ -547,6 +653,11 @@ async function flushPendentes(): Promise<SyncResult> {
         // A rejeicao fica registrada para recuperacao; nunca descartamos
         // silenciosamente uma operacao offline.
         if (erro instanceof ErroApi && REJEICOES_DEFINITIVAS.has(erro.status)) {
+          if (atual.rollback?.colecao === 'reservas') {
+            rollbackReservaExcluidaRejeitada(atual);
+          } else {
+            rollbackSolicitacaoRejeitada(atual);
+          }
           atual.estado = 'rejeitada';
           atual.erro = {
             status: erro.status,
@@ -556,7 +667,9 @@ async function flushPendentes(): Promise<SyncResult> {
           salvarFilaSync();
           return { confirmado: false, pendente: false, erro };
         }
-        // Falha de rede / 5xx / 401: mantem o delta para reenvio.
+        // Falha de rede / 408 / 429 / 5xx: mantem o delta para reenvio.
+        // 401 e rejeicao definitiva: a API encerra a sessao e o item ja foi
+        // tratado no bloco acima, sem nova tentativa automatica.
         return { confirmado: false, pendente: true, erro };
       }
     }
@@ -565,7 +678,7 @@ async function flushPendentes(): Promise<SyncResult> {
   return flushPromise;
 }
 
-function enfileirar(payload: SyncPayload): Promise<SyncResult> {
+function enfileirar(payload: SyncPayload, rollback?: RollbackPendente): Promise<SyncResult> {
   const operacaoId = payload.operacaoId ?? novoOperacaoId();
   const sessao = identidadeAtual();
   if (!sessao) return Promise.resolve({
@@ -581,6 +694,7 @@ function enfileirar(payload: SyncPayload): Promise<SyncResult> {
     unidadeId: sessao.unidadeId ?? undefined,
     criadaEm,
     payload: payloadComIdentidade,
+    rollback,
   };
   filaSync.push(operacao);
   salvarFilaSync();
@@ -1209,8 +1323,17 @@ export function updReserva(id: number | string, d: Atualizar<Reserva>): Reserva 
 }
 
 export function delReserva(id: number | string): void {
+  const indice = CACHE.reservas.findIndex((reserva) => String(reserva.id) === String(id));
+  const anterior = indice >= 0 ? clonar(CACHE.reservas[indice]) : null;
   CACHE.reservas = CACHE.reservas.filter((r) => String(r.id) !== String(id));
-  persist('reservas', { remocoes: { reservas: [Number(id)] } });
+  persist(
+    'reservas',
+    { remocoes: { reservas: [Number(id)] } },
+    undefined,
+    anterior
+      ? { colecao: 'reservas', id: String(id), indice, anterior }
+      : undefined,
+  );
 }
 
 export async function delReservaAsync(id: number | string): Promise<void> {
@@ -1334,9 +1457,21 @@ export async function addSolicAsync(d: NovaSolicitacao): Promise<Solicitacao> {
 export function updSolic(id: number | string, d: Atualizar<Solicitacao>): Solicitacao | null {
   const idx = CACHE.solicitacoes.findIndex((s) => String(s.id) === String(id));
   if (idx < 0) return null;
-  CACHE.solicitacoes[idx] = { ...CACHE.solicitacoes[idx], ...d };
-  persist('solicitacoes', payloadDaColecao('solicitacoes', 'alteracoes', CACHE.solicitacoes[idx]), CACHE.solicitacoes[idx]);
-  return { ...CACHE.solicitacoes[idx] };
+  const anterior = clonar(CACHE.solicitacoes[idx]);
+  const aplicado = { ...CACHE.solicitacoes[idx], ...d };
+  CACHE.solicitacoes[idx] = aplicado;
+  persist(
+    'solicitacoes',
+    payloadDaColecao('solicitacoes', 'alteracoes', aplicado),
+    aplicado,
+    {
+      colecao: 'solicitacoes',
+      id: String(aplicado.id),
+      anterior,
+      aplicado: clonar(aplicado),
+    },
+  );
+  return { ...aplicado };
 }
 
 export async function updSolicAsync(id: number | string, d: Atualizar<Solicitacao>): Promise<Solicitacao | null> {

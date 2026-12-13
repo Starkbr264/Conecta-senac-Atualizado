@@ -49,6 +49,7 @@ import {
   marcarTodasLidas,
   setOverrideAsync,
   SincronizacaoPendenteError,
+  ehRejeicaoDefinitiva,
   updReservaAsync,
   updSalaAsync,
   updSolicAsync,
@@ -1135,14 +1136,37 @@ export async function salvarReserva(): Promise<void> {
 export async function excluirReserva(id: number): Promise<void> {
   if (!confirm('Excluir esta reserva?')) return;
   const r = getReservaById(id);
-  if (r && r.avulsa && r.solicId) {
-    void updSolicAsync(r.solicId, { status: 'recusada' });
+  const vinculada = r && r.avulsa && r.solicId;
+  if (vinculada) {
+    try {
+      const solicitacao = await updSolicAsync(r.solicId as number, { status: 'recusada' });
+      if (!solicitacao) {
+        toast('Não foi possível localizar a Solicitação. A reserva não foi excluída.', 'erro');
+        return;
+      }
+    } catch (erro) {
+      if (erro instanceof SincronizacaoPendenteError) {
+        toast('A recusa da Solicitação aguarda sincronização. A reserva não foi excluída.', 'aviso');
+      } else if (ehRejeicaoDefinitiva(erro)) {
+        const detalhe = erro.status === 409 ? ` Motivo: ${erro.message}` : '';
+        toast(`A Solicitação foi recusada pelo servidor. A reserva não foi excluída.${detalhe}`, 'erro');
+      } else {
+        toast('Não foi possível recusar a Solicitação. A reserva não foi excluída.', 'erro');
+      }
+      return;
+    }
   }
   try {
     await delReservaAsync(id);
-    toast('Reserva excluída.', 'aviso');
-  } catch {
-    toast('Exclusão da reserva pendente de sincronização.', 'aviso');
+    toast(vinculada ? 'Solicitação recusada e reserva excluída.' : 'Reserva excluída.', 'aviso');
+  } catch (erro) {
+    if (vinculada && erro instanceof SincronizacaoPendenteError) {
+      toast('Solicitação recusada, mas a exclusão da reserva aguarda sincronização.', 'aviso');
+    } else if (vinculada && ehRejeicaoDefinitiva(erro)) {
+      toast('Solicitação recusada, mas o servidor rejeitou a exclusão da reserva.', 'erro');
+    } else {
+      toast('Exclusão da reserva pendente de sincronização.', 'aviso');
+    }
   }
   rdReservas();
   refreshMapaCoord();

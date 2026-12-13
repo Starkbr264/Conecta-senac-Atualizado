@@ -478,6 +478,15 @@ public class SincService {
         // estourar NullPointerException e derrubar as demais colecoes.
         Long id = longObrigatorio(item.get("id"), colecao + ".id");
         Object persistido = criacao ? null : buscarPersistido(colecao, id);
+        if ("solicitacoes".equals(colecao)) {
+            solicitacaoService.validarAutoriaParaSincronizacao(
+                    persistido instanceof Solicitacao solicitacao ? solicitacao : null,
+                    longOuNull(item.get("instrutorId"), colecao + ".instrutorId"),
+                    longOuNull(item.get("unidadeId"), colecao + ".unidadeId"));
+            solicitacaoService.validarCamposDecisoriosParaSincronizacao(
+                    persistido instanceof Solicitacao solicitacao ? solicitacao : null,
+                    item, criacao);
+        }
         if (!criacao && "notificacoes".equals(colecao)) {
             return atualizarSomenteLeituraDeNotificacao(item, (Notificacao) persistido);
         }
@@ -687,8 +696,12 @@ public class SincService {
                 sol.setDataFim(dataOuNull(item.get("dataFim"), colecao + ".dataFim"));
                  sol.setMotivo(str(item.get("motivo")));
                  if (!estadoTerminalPersistido) {
-                     sol.setResposta(str(item.get("resposta")));
-                     sol.setStatus(statusSolicitacaoOuPadrao(item.get("status"), colecao + ".status"));
+                     if (item.containsKey("resposta")) sol.setResposta(str(item.get("resposta")));
+                     if (item.containsKey("status")) {
+                         sol.setStatus(statusSolicitacaoOuPadrao(item.get("status"), colecao + ".status"));
+                     } else if (sol.getStatus() == null) {
+                         sol.setStatus(StatusSolicitacao.PENDENTE);
+                     }
                      if (item.containsKey("expiradaEm"))
                          sol.setExpiradaEm(instantOuNull(item.get("expiradaEm"), colecao + ".expiradaEm"));
                      if (item.containsKey("origemStatus")) sol.setOrigemStatus(str(item.get("origemStatus")));
@@ -697,7 +710,8 @@ public class SincService {
                 sol.setCriadaEm(item.containsKey("criadaEm")
                         ? instantOuNull(item.get("criadaEm"), colecao + ".criadaEm")
                         : (sol.getCriadaEm() == null ? Instant.now() : sol.getCriadaEm()));
-                sol.setRespondidaEm(instantOuNull(item.get("respondidaEm"), colecao + ".respondidaEm"));
+                 if (item.containsKey("respondidaEm"))
+                     sol.setRespondidaEm(instantOuNull(item.get("respondidaEm"), colecao + ".respondidaEm"));
                 sol.setModo(str(item.get("modo")));
                 sol.setTurno(str(item.get("turno")));
                 sol.setHoraInicio(str(item.get("horaInicio")));
@@ -751,6 +765,12 @@ public class SincService {
 
     private void deletar(String colecao, Long id) {
         validarUnidadeDoRegistro(colecao, id);
+        if ("solicitacoes".equals(colecao)) {
+            Solicitacao solicitacao = solicitacoes.findById(id)
+                    .orElseThrow(() -> new conecta.demo.exception.RecursoNaoEncontradoException("Solicitacao", id));
+            solicitacaoService.validarAutoriaParaSincronizacao(
+                    solicitacao, solicitacao.getInstrutorId(), solicitacao.getUnidadeId());
+        }
         switch (colecao) {
             case "usuarios": usuarios.deleteById(id); break;
             // Exclusao de unidade passa pela regra de negocio (bloqueia quando

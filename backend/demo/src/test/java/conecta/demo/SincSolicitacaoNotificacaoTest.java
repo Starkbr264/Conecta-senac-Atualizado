@@ -104,6 +104,169 @@ class SincSolicitacaoNotificacaoTest {
     }
 
     @Test
+    void instrutorNaoCriaSolicitacaoJaRecusada() throws Exception {
+        Fixture f = fixture();
+        autenticar(f.executor());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.executor().getId());
+        item.put("status", "recusada");
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadCriado(f.executor().getId(), item)))
+                .andExpect(status().isForbidden());
+
+        assertThat(solicitacoes.findByUnidadeId(f.unidade().getId())).isEmpty();
+        assertThat(coletivas(f)).isEmpty();
+    }
+
+    @Test
+    void instrutorNaoCriaSolicitacaoComMetadadoDecisorioVazio() throws Exception {
+        Fixture f = fixture();
+        autenticar(f.executor());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.executor().getId());
+        item.put("motivoStatus", "");
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadCriado(f.executor().getId(), item)))
+                .andExpect(status().isForbidden());
+
+        assertThat(solicitacoes.findByUnidadeId(f.unidade().getId())).isEmpty();
+        assertThat(coletivas(f)).isEmpty();
+    }
+
+    @Test
+    void instrutorNaoAlteraCamposDecisoriosViaSync() throws Exception {
+        assertInstrutorRejeitaCampoDecisorio("status", "recusada");
+        assertInstrutorRejeitaCampoDecisorio("resposta", "Resposta indevida");
+        assertInstrutorRejeitaCampoDecisorio("respondidaEm", "2027-01-10T12:00:00Z");
+        assertInstrutorRejeitaCampoDecisorio("origemStatus", "INSTRUTOR");
+        assertInstrutorRejeitaCampoDecisorio("motivoStatus", "Motivo indevido");
+    }
+
+    @Test
+    void instrutorPodeReenviarCamposDecisoriosInalteradosOuNulos() throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        autenticar(f.executor());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.executor().getId());
+        item.put("id", existente.getId());
+        item.put("resposta", null);
+        item.put("respondidaEm", null);
+        item.put("origemStatus", null);
+        item.put("motivoStatus", null);
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.executor().getId(), item)))
+                .andExpect(status().isOk());
+
+        Solicitacao preservada = solicitacoes.findById(existente.getId()).orElseThrow();
+        assertThat(preservada.getStatus()).isEqualTo(StatusSolicitacao.PENDENTE);
+        assertThat(preservada.getResposta()).isNull();
+        assertThat(preservada.getRespondidaEm()).isNull();
+        assertThat(preservada.getOrigemStatus()).isNull();
+        assertThat(preservada.getMotivoStatus()).isNull();
+    }
+
+    @Test
+    void instrutorNaoMisturaAlteracaoLegitimaComDecisaoNaoAutorizada() throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        autenticar(f.executor());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.executor().getId());
+        item.put("id", existente.getId());
+        item.put("motivo", "Motivo legitimo");
+        item.put("status", "recusada");
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.executor().getId(), item)))
+                .andExpect(status().isForbidden());
+
+        Solicitacao preservada = solicitacoes.findById(existente.getId()).orElseThrow();
+        assertThat(preservada.getMotivo()).isEqualTo("Original");
+        assertThat(preservada.getStatus()).isEqualTo(StatusSolicitacao.PENDENTE);
+    }
+
+    @Test
+    void instrutorNaoLimpaCamposDecisoriosQuandoPayloadNaoOsInforma() throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        existente.setStatus(StatusSolicitacao.APROVADA);
+        existente.setResposta("Resposta original");
+        existente.setRespondidaEm(java.time.Instant.parse("2027-01-10T12:00:00Z"));
+        existente.setOrigemStatus("COORDENADOR");
+        existente.setMotivoStatus("Motivo original");
+        solicitacoes.saveAndFlush(existente);
+        autenticar(f.executor());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.executor().getId());
+        item.put("id", existente.getId());
+        item.remove("status");
+        item.remove("resposta");
+        item.remove("respondidaEm");
+        item.remove("origemStatus");
+        item.remove("motivoStatus");
+        item.put("motivo", "Alteracao nao decisoria");
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.executor().getId(), item)))
+                .andExpect(status().isOk());
+
+        Solicitacao preservada = solicitacoes.findById(existente.getId()).orElseThrow();
+        assertThat(preservada.getMotivo()).isEqualTo("Alteracao nao decisoria");
+        assertThat(preservada.getStatus()).isEqualTo(StatusSolicitacao.APROVADA);
+        assertThat(preservada.getResposta()).isEqualTo("Resposta original");
+        assertThat(preservada.getRespondidaEm()).isEqualTo(java.time.Instant.parse("2027-01-10T12:00:00Z"));
+        assertThat(preservada.getOrigemStatus()).isEqualTo("COORDENADOR");
+        assertThat(preservada.getMotivoStatus()).isEqualTo("Motivo original");
+    }
+
+    @Test
+    void coordenadorMantemRecusaLegadaViaSync() throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        autenticar(f.coordenador());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.executor().getId());
+        item.put("id", existente.getId());
+        item.put("status", "recusada");
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.coordenador().getId(), item)))
+                .andExpect(status().isOk());
+
+        assertThat(solicitacoes.findById(existente.getId()).orElseThrow().getStatus())
+                .isEqualTo(StatusSolicitacao.RECUSADA);
+    }
+
+    @Test
+    void coordenadorNaoAtualizaSolicitacaoDeOutraUnidade() throws Exception {
+        Fixture f = fixture();
+        Sala salaOutra = sala(988_800L + f.base(), f.outraUnidade().getId());
+        Usuario instrutorOutra = usuario(984_900L + f.base(), Perfil.INSTRUTOR, f.outraUnidade().getId());
+        usuarios.saveAndFlush(instrutorOutra);
+        Solicitacao existente = solicitacao(
+                989_300L + f.base(), salaOutra.getId(), instrutorOutra.getId(),
+                f.outraUnidade().getId(), "Outra unidade");
+        autenticar(f.coordenador());
+        Map<String, Object> item = payloadDaSolicitacao(f, instrutorOutra.getId());
+        item.put("id", existente.getId());
+        item.put("salaId", salaOutra.getId());
+        item.put("unidadeId", f.outraUnidade().getId());
+        item.put("motivo", "Tentativa coordenador");
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.coordenador().getId(), item)))
+                .andExpect(status().isForbidden());
+
+        assertThat(solicitacoes.findById(existente.getId()).orElseThrow().getMotivo())
+                .isEqualTo("Outra unidade");
+    }
+
+    @Test
     void criadoPorInstrutorDeOutraUnidadeNaoGeraColetiva() throws Exception {
         Fixture f = fixture();
         Unidade outra = unidade(985_100L + f.base(), "Outra unidade sem unidade " + f.base());
@@ -160,6 +323,199 @@ class SincSolicitacaoNotificacaoTest {
                 .andExpect(status().isOk());
 
         assertThat(coletivas(f)).isEmpty();
+    }
+
+    @Test
+    void instrutorNaoAtualizaSolicitacaoDeOutroInstrutorDaMesmaUnidade() throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        existente.setInstrutorId(f.outroInstrutor().getId());
+        solicitacoes.saveAndFlush(existente);
+        autenticar(f.executor());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.outroInstrutor().getId());
+        item.put("id", existente.getId());
+        item.put("motivo", "Tentativa de alteracao");
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.executor().getId(), item)))
+                .andExpect(status().isForbidden());
+
+        Solicitacao preservada = solicitacoes.findById(existente.getId()).orElseThrow();
+        assertThat(preservada.getInstrutorId()).isEqualTo(f.outroInstrutor().getId());
+        assertThat(preservada.getMotivo()).isEqualTo("Original");
+    }
+
+    @Test
+    void instrutorNaoPodeAlterarInstrutorDaPropriaSolicitacao() throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        autenticar(f.executor());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.outroInstrutor().getId());
+        item.put("id", existente.getId());
+        item.put("motivo", "Transferencia indevida");
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.executor().getId(), item)))
+                .andExpect(status().isForbidden());
+
+        Solicitacao preservada = solicitacoes.findById(existente.getId()).orElseThrow();
+        assertThat(preservada.getInstrutorId()).isEqualTo(f.executor().getId());
+        assertThat(preservada.getMotivo()).isEqualTo("Original");
+    }
+
+    @Test
+    void coordenadorAtualizaSolicitacaoDaPropriaUnidade() throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        autenticar(f.coordenador());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.executor().getId());
+        item.put("id", existente.getId());
+        item.put("motivo", "Atualizada pelo coordenador");
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.coordenador().getId(), item)))
+                .andExpect(status().isOk());
+
+        assertThat(solicitacoes.findById(existente.getId()).orElseThrow().getMotivo())
+                .isEqualTo("Atualizada pelo coordenador");
+    }
+
+    @Test
+    void instrutorNaoRemoveSolicitacaoDeOutroInstrutorDaMesmaUnidade() throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        existente.setInstrutorId(f.outroInstrutor().getId());
+        solicitacoes.saveAndFlush(existente);
+        autenticar(f.executor());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("operacaoId", "solicitacao-remocao-" + System.nanoTime());
+        payload.put("userId", f.executor().getId());
+        payload.put("remocoes", Map.of("solicitacoes", List.of(existente.getId())));
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(payload)))
+                .andExpect(status().isForbidden());
+
+        assertThat(solicitacoes.existsById(existente.getId())).isTrue();
+    }
+
+    @Test
+    void instrutorPodeRemoverSolicitacaoPropria() throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        autenticar(f.executor());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("operacaoId", "solicitacao-remocao-propria-" + System.nanoTime());
+        payload.put("userId", f.executor().getId());
+        payload.put("remocoes", Map.of("solicitacoes", List.of(existente.getId())));
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(payload)))
+                .andExpect(status().isOk());
+
+        assertThat(solicitacoes.existsById(existente.getId())).isFalse();
+    }
+
+    @Test
+    void instrutorNaoRemoveSolicitacaoDeOutraUnidade() throws Exception {
+        Fixture f = fixture();
+        Sala salaOutra = sala(988_600L + f.base(), f.outraUnidade().getId());
+        Usuario instrutorOutra = usuario(984_600L + f.base(), Perfil.INSTRUTOR, f.outraUnidade().getId());
+        usuarios.saveAndFlush(instrutorOutra);
+        Solicitacao existente = solicitacao(
+                989_100L + f.base(), salaOutra.getId(), instrutorOutra.getId(),
+                f.outraUnidade().getId(), "Outra unidade");
+        autenticar(f.executor());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("operacaoId", "solicitacao-remocao-outra-unidade-" + System.nanoTime());
+        payload.put("userId", f.executor().getId());
+        payload.put("remocoes", Map.of("solicitacoes", List.of(existente.getId())));
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(payload)))
+                .andExpect(status().isForbidden());
+
+        assertThat(solicitacoes.existsById(existente.getId())).isTrue();
+    }
+
+    @Test
+    void recepcaoNaoSincronizaSolicitacoes() throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        autenticar(f.recepcao());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.executor().getId());
+        item.put("id", existente.getId());
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.recepcao().getId(), item)))
+                .andExpect(status().isForbidden());
+
+        assertThat(solicitacoes.findById(existente.getId()).orElseThrow().getMotivo())
+                .isEqualTo("Original");
+    }
+
+    @Test
+    void adminAtualizaSolicitacaoDeOutraUnidade() throws Exception {
+        Fixture f = fixture();
+        Sala salaOutra = sala(988_700L + f.base(), f.outraUnidade().getId());
+        Usuario instrutorOutra = usuario(984_700L + f.base(), Perfil.INSTRUTOR, f.outraUnidade().getId());
+        Usuario admin = usuario(984_800L + f.base(), Perfil.ADMIN, f.unidade().getId());
+        usuarios.saveAllAndFlush(List.of(instrutorOutra, admin));
+        Solicitacao existente = solicitacao(
+                989_200L + f.base(), salaOutra.getId(), instrutorOutra.getId(),
+                f.outraUnidade().getId(), "Original admin");
+        autenticar(admin);
+        Map<String, Object> item = payloadDaSolicitacao(f, instrutorOutra.getId());
+        item.put("id", existente.getId());
+        item.put("salaId", salaOutra.getId());
+        item.put("unidadeId", f.outraUnidade().getId());
+        item.put("motivo", "Atualizada pelo admin");
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(admin.getId(), item)))
+                .andExpect(status().isOk());
+
+        assertThat(solicitacoes.findById(existente.getId()).orElseThrow().getMotivo())
+                .isEqualTo("Atualizada pelo admin");
+    }
+
+    @Test
+    void instrutorNaoAtualizaSolicitacaoDeOutraUnidade() throws Exception {
+        Fixture f = fixture();
+        Sala salaOutra = sala(988_500L + f.base(), f.outraUnidade().getId());
+        Usuario instrutorOutra = usuario(984_500L + f.base(), Perfil.INSTRUTOR, f.outraUnidade().getId());
+        usuarios.saveAndFlush(instrutorOutra);
+        Solicitacao existente = new Solicitacao();
+        existente.setId(989_000L + f.base());
+        existente.setSalaId(salaOutra.getId());
+        existente.setInstrutorId(instrutorOutra.getId());
+        existente.setUnidadeId(f.outraUnidade().getId());
+        existente.setData(LocalDate.of(2027, 1, 10));
+        existente.setDataInicio(LocalDate.of(2027, 1, 10));
+        existente.setDataFim(LocalDate.of(2027, 1, 10));
+        existente.setTurnos(Set.of("Matutino"));
+        existente.setDiasSemana(Set.of("SEG"));
+        existente.setStatus(StatusSolicitacao.PENDENTE);
+        existente.setMotivo("Outra unidade");
+        solicitacoes.saveAndFlush(existente);
+        autenticar(f.executor());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.executor().getId());
+        item.put("id", existente.getId());
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.executor().getId(), item)))
+                .andExpect(status().isForbidden());
+
+        assertThat(solicitacoes.findById(existente.getId()).orElseThrow().getMotivo())
+                .isEqualTo("Outra unidade");
     }
 
     @Test
@@ -294,6 +650,25 @@ class SincSolicitacaoNotificacaoTest {
         return mapper.writeValueAsString(payload);
     }
 
+    private void assertInstrutorRejeitaCampoDecisorio(String campo, Object valor) throws Exception {
+        Fixture f = fixture();
+        Solicitacao existente = solicitacaoPersistida(f);
+        autenticar(f.executor());
+        Map<String, Object> item = payloadDaSolicitacao(f, f.executor().getId());
+        item.put("id", existente.getId());
+        item.put(campo, valor);
+
+        mockMvc.perform(post("/api/sinc")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadAlteracao(f.executor().getId(), item)))
+                .andExpect(status().isForbidden());
+
+        Solicitacao preservada = solicitacoes.findById(existente.getId()).orElseThrow();
+        assertThat(preservada.getStatus()).isEqualTo(StatusSolicitacao.PENDENTE);
+        assertThat(preservada.getMotivo()).isEqualTo("Original");
+        assertThat(coletivas(f)).isEmpty();
+    }
+
     private Map<String, Object> payloadDaSolicitacao(Fixture f, Long instrutorId) {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("id", -7001);
@@ -311,19 +686,24 @@ class SincSolicitacaoNotificacaoTest {
     }
 
     private Solicitacao solicitacaoPersistida(Fixture f) {
-        long id = solicitacoes.findAll().stream().mapToLong(Solicitacao::getId).max().orElse(0L) + 1;
+        return solicitacao(
+                solicitacoes.findAll().stream().mapToLong(Solicitacao::getId).max().orElse(0L) + 1,
+                f.sala().getId(), f.executor().getId(), f.unidade().getId(), "Original");
+    }
+
+    private Solicitacao solicitacao(long id, Long salaId, Long instrutorId, Long unidadeId, String motivo) {
         Solicitacao s = new Solicitacao();
         s.setId(id);
-        s.setSalaId(f.sala().getId());
-        s.setInstrutorId(f.executor().getId());
-        s.setUnidadeId(f.unidade().getId());
+        s.setSalaId(salaId);
+        s.setInstrutorId(instrutorId);
+        s.setUnidadeId(unidadeId);
         s.setData(LocalDate.of(2027, 1, 10));
         s.setDataInicio(LocalDate.of(2027, 1, 10));
         s.setDataFim(LocalDate.of(2027, 1, 10));
         s.setTurnos(Set.of("Matutino"));
         s.setDiasSemana(Set.of("SEG"));
         s.setStatus(StatusSolicitacao.PENDENTE);
-        s.setMotivo("Original");
+        s.setMotivo(motivo);
         return solicitacoes.saveAndFlush(s);
     }
 
